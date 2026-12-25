@@ -1,0 +1,17 @@
+{
+  "name": "Stage — Camera Teleprompter",
+  "short_name": "Stage",
+  "start_url": "/stage/",
+  "scope": "/stage/",
+  "display": "standalone",
+  "background_color": "#151513",
+  "theme_color": "#151513",
+  "icons": [
+    {
+      "src": "/stage/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stage — Camera Teleprompter & Rehearsal Studio</title>
+    <meta name="description" content="Camera-enabled rehearsal studio with bottom Star Wars crawl, rolling captions, slide-synced scripts, 3MT pacing timer, and local video recording." />
+    <meta name="theme-color" content="#151513" />
+    <meta property="og:title" content="Stage" />
+    <meta property="og:description" content="Record yourself on camera with moving captions or a Star Wars crawl at the bottom." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://harsh.bet/stage/" />
+    <link rel="canonical" href="https://harsh.bet/stage/" />
+    <link rel="icon" type="image/svg+xml" href="/stage/favicon.svg" />
+    <link rel="manifest" href="/stage/manifest.webmanifest" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem('harsh-theme');
+          const theme = saved === 'light' || saved === 'dark'
+            ? saved
+            : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          document.documentElement.dataset.theme = theme;
+        } catch {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

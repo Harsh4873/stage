@@ -1,0 +1,46 @@
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  browserLocalPersistence,
+  getAuth,
+  setPersistence,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
+import { OWNER_VAULT_APP_NAME } from './owner-vault';
+
+const firebaseConfig = {
+  apiKey: 'AIzaSyATQK7NHNXIshlJIy7xT17z8Kr8fUWatLs',
+  authDomain: 'pickledgerpro.firebaseapp.com',
+  projectId: 'pickledgerpro',
+  storageBucket: 'pickledgerpro.firebasestorage.app',
+  messagingSenderId: '285462656063',
+  appId: '1:285462656063:web:caa084d1daf04e04eab48a',
+};
+
+export const firebaseApp = getApps().find((app) => app.name === OWNER_VAULT_APP_NAME)
+  ?? initializeApp(firebaseConfig, OWNER_VAULT_APP_NAME);
+
+export const firebaseAuth = getAuth(firebaseApp);
+export const authPersistenceReady = setPersistence(firebaseAuth, browserLocalPersistence).catch(() => undefined);
+
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let db: Firestore;
+try {
+  db = initializeFirestore(firebaseApp, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  });
+} catch {
+  db = getFirestore(firebaseApp);
+}
+
+export const stageFirestore = db;

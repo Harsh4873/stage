@@ -1,0 +1,10 @@
+node_modules
+dist
+.DS_Store
+*.local
+.env
+.env.*
+AGENTS.md
+agents.md
+CLAUDE.md
+claude.md
