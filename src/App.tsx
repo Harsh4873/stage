@@ -16,6 +16,8 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  PanelLeft,
+  PanelRight,
   Pause,
   Pencil,
   Play,
@@ -76,6 +78,9 @@ const DEFAULT_SETTINGS: PrompterSettings = {
   burnCaptions: false,
   countdownSec: 3,
   textColor: 'white',
+  cameraSide: 'right',
+  splitScriptPct: 60,
+  cameraHeightPct: 66,
 };
 
 type StageStore = Record<'scripts' | 'sessions' | 'meta', Record<string, VaultRecordEnvelope<Record<string, unknown>>>>;
@@ -86,7 +91,31 @@ interface SessionClip {
   url: string;
   ext: string;
   durationSec: number;
+  sizeBytes: number;
+  hasAudio: boolean;
   createdAt: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function pickRecorderMime(hasAudio: boolean): { mimeType?: string; ext: string } {
+  if (typeof MediaRecorder === 'undefined') return { ext: 'webm' };
+  const candidates = hasAudio
+    ? [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+      'video/mp4;codecs=avc1,mp4a.40.2',
+      'video/mp4',
+    ]
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  const mimeType = candidates.find((m) => {
+    try { return MediaRecorder.isTypeSupported(m); } catch { return false; }
+  });
+  return { mimeType, ext: mimeType?.includes('mp4') ? 'mp4' : 'webm' };
 }
 
 function readTabFromHash(): StageTab {
@@ -212,6 +241,7 @@ export function App() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const [cameraOn, setCameraOn] = useState(false);
+  const [startingCamera, setStartingCamera] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
@@ -219,8 +249,12 @@ export function App() {
   const [selectedAudioId, setSelectedAudioId] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const [recording, setRecording] = useState(false);
+  const [recElapsedSec, setRecElapsedSec] = useState(0);
   const [previewClip, setPreviewClip] = useState<SessionClip | null>(null);
+  const [draggingSplit, setDraggingSplit] = useState<'col' | 'row' | null>(null);
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const rightColRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -229,6 +263,7 @@ export function App() {
   const scrollAccumRef = useRef(0);
   const crawlScrollRef = useRef(0);
   const elapsedRef = useRef(0);
+  const recStartMsRef = useRef(0);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -356,29 +391,70 @@ export function App() {
     setAudioLevel(0);
   }, []);
 
-  const startCamera = useCallback(async (vidId = selectedVideoId, audId = selectedAudioId) => {
+  const startCamera = useCallback(async (vidId = selectedVideoId, audId = selectedAudioId): Promise<boolean> => {
     setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) { setCameraError('Camera is not available in this browser.'); return; }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera is not available in this browser.');
+      setStatusMsg('Camera API unavailable in this browser.');
+      return false;
+    }
+    setStartingCamera(true);
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: vidId ? { deviceId: { exact: vidId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-        audio: audId ? { deviceId: { exact: audId } } : true,
-      });
+      const videoConstraints: MediaTrackConstraints = vidId
+        ? { deviceId: { exact: vidId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
+      let stream: MediaStream;
+      let micAttached = true;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraints,
+          audio: audId ? { deviceId: { exact: audId } } : true,
+        });
+      } catch {
+        // Fallback to video-only if no mic is available or mic permission fails
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+        micAttached = false;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
       }
       setCameraOn(true);
+      if (!micAttached) setStatusMsg('Camera is on (no microphone detected — recording video only).');
       const devices = await navigator.mediaDevices.enumerateDevices();
       setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
       setAudioDevices(devices.filter((d) => d.kind === 'audioinput'));
+      return true;
     } catch (err) {
-      setCameraError(err instanceof Error ? err.message : 'Camera permission was denied.');
+      const msg = err instanceof Error ? err.message : 'Camera permission was denied.';
+      setCameraError(msg);
+      setStatusMsg(`Could not start camera: ${msg}`);
       setCameraOn(false);
+      return false;
+    } finally {
+      setStartingCamera(false);
     }
   }, [selectedAudioId, selectedVideoId, stopCamera]);
+
+  // Keep camera video element bound when switching tabs or layout modes
+  useEffect(() => {
+    if (tab === 'studio' && cameraOn && videoRef.current && streamRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+        void videoRef.current.play().catch(() => undefined);
+      }
+    }
+  }, [tab, cameraOn, settings.mode]);
+
+  useEffect(() => {
+    if (!recording) { setRecElapsedSec(0); return; }
+    const id = window.setInterval(() => {
+      setRecElapsedSec((Date.now() - recStartMsRef.current) / 1000);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [recording]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
@@ -500,80 +576,198 @@ export function App() {
     setProgress(Math.min(1, Math.max(0, frac)));
   }, [slides, totalWords, settings.mode, settings.wpm]);
 
-  const beginRecordingNow = useCallback(() => {
-    if (!streamRef.current) { setStatusMsg('Turn on your camera first to record video.'); return; }
-    chunksRef.current = [];
-    const mimeCandidates = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
-    const mimeType = mimeCandidates.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
-    const ext = mimeType?.includes('mp4') ? 'mp4' : 'webm';
-    let recordStream: MediaStream = streamRef.current;
+  const stopRecording = useCallback(() => {
+    const rec = recorderRef.current;
+    if (!rec) { setRecording(false); setPlaying(false); return; }
+    try {
+      if (rec.state === 'recording') {
+        try { rec.requestData(); } catch { /* optional */ }
+        rec.stop();
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `Stop failed: ${err.message}` : 'Could not stop recording.');
+    }
+    setRecording(false);
+    setPlaying(false);
+  }, []);
 
-    if (settings.burnCaptions && videoRef.current) {
-      const videoEl = videoRef.current;
-      const canvas = document.createElement('canvas');
-      canvas.width = videoEl.videoWidth || 1280;
-      canvas.height = videoEl.videoHeight || 720;
-      const ctx = canvas.getContext('2d');
-      const drawLoop = () => {
-        if (!ctx) return;
-        ctx.save();
-        if (mirrorRef.current) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
-        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-        ctx.restore();
-        const caption = activeCaptionRef.current;
-        if (caption) {
-          const padX = 48;
-          ctx.font = '600 32px "Avenir Next", Avenir, Helvetica, sans-serif';
-          const words = caption.split(/\s+/);
-          const lines: string[] = [];
-          let cur = '';
-          for (const w of words) {
-            const test = cur ? `${cur} ${w}` : w;
-            if (ctx.measureText(test).width > canvas.width - padX * 2.5 && cur) { lines.push(cur); cur = w; }
-            else cur = test;
-          }
-          if (cur) lines.push(cur);
-          const lineH = 42;
-          const boxH = lines.length * lineH + 28;
-          const boxY = canvas.height - boxH - 24;
-          ctx.fillStyle = 'rgba(0,0,0,0.68)';
-          ctx.fillRect(padX, boxY, canvas.width - padX * 2, boxH);
-          ctx.fillStyle = settings.textColor === 'gold' ? '#f0cf67' : '#ffffff';
-          ctx.textAlign = 'center';
-          lines.forEach((ln, i) => ctx.fillText(ln, canvas.width / 2, boxY + 42 + i * lineH));
-        }
-        burnRafRef.current = requestAnimationFrame(drawLoop);
-      };
-      burnRafRef.current = requestAnimationFrame(drawLoop);
-      const canvasStream = canvas.captureStream(30);
-      streamRef.current.getAudioTracks().forEach((t) => canvasStream.addTrack(t));
-      recordStream = canvasStream;
+  const beginRecordingNow = useCallback(() => {
+    const stream = streamRef.current;
+    if (!stream) { setStatusMsg('Turn on your camera first to record video.'); return; }
+    if (typeof MediaRecorder === 'undefined') {
+      setStatusMsg('This browser does not support video recording (MediaRecorder unavailable). Try Chrome, Edge, or Safari.');
+      return;
     }
 
-    const recorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+    chunksRef.current = [];
+    const hasAudio = stream.getAudioTracks().length > 0;
+    const { mimeType, ext } = pickRecorderMime(hasAudio);
+    let recordStream: MediaStream = stream;
+
+    if (settings.burnCaptions && videoRef.current) {
+      try {
+        const videoEl = videoRef.current;
+        const canvas = document.createElement('canvas');
+        if (typeof canvas.captureStream !== 'function') throw new Error('captureStream unavailable');
+        canvas.width = videoEl.videoWidth || 1280;
+        canvas.height = videoEl.videoHeight || 720;
+        const ctx = canvas.getContext('2d');
+        const drawLoop = () => {
+          if (!ctx) return;
+          ctx.save();
+          if (mirrorRef.current) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
+          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          ctx.restore();
+          const caption = activeCaptionRef.current;
+          if (caption) {
+            const padX = 48;
+            ctx.font = '600 32px "Avenir Next", Avenir, Helvetica, sans-serif';
+            const words = caption.split(/\s+/);
+            const lines: string[] = [];
+            let cur = '';
+            for (const w of words) {
+              const test = cur ? `${cur} ${w}` : w;
+              if (ctx.measureText(test).width > canvas.width - padX * 2.5 && cur) { lines.push(cur); cur = w; }
+              else cur = test;
+            }
+            if (cur) lines.push(cur);
+            const lineH = 42;
+            const boxH = lines.length * lineH + 28;
+            const boxY = canvas.height - boxH - 24;
+            ctx.fillStyle = 'rgba(0,0,0,0.68)';
+            ctx.fillRect(padX, boxY, canvas.width - padX * 2, boxH);
+            ctx.fillStyle = settings.textColor === 'gold' ? '#f0cf67' : '#ffffff';
+            ctx.textAlign = 'center';
+            lines.forEach((ln, i) => ctx.fillText(ln, canvas.width / 2, boxY + 42 + i * lineH));
+          }
+          burnRafRef.current = requestAnimationFrame(drawLoop);
+        };
+        burnRafRef.current = requestAnimationFrame(drawLoop);
+        const canvasStream = canvas.captureStream(30);
+        stream.getAudioTracks().forEach((t) => canvasStream.addTrack(t));
+        recordStream = canvasStream;
+      } catch {
+        setStatusMsg('Caption burn-in unavailable in this browser — recording clean video instead.');
+        recordStream = stream;
+      }
+    }
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+    } catch {
+      try {
+        recorder = new MediaRecorder(recordStream);
+      } catch (err) {
+        if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+        setStatusMsg(`Could not start recorder: ${err instanceof Error ? err.message : 'unsupported codec'}`);
+        return;
+      }
+    }
+
     const startMs = Date.now();
-    recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunksRef.current.push(ev.data); };
+    recStartMsRef.current = startMs;
+    const actualMime = recorder.mimeType || mimeType || 'video/webm';
+    const actualExt = actualMime.includes('mp4') ? 'mp4' : ext;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+    };
+    recorder.onerror = () => {
+      if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+      setRecording(false);
+      setPlaying(false);
+      setStatusMsg('Recording stopped due to a browser MediaRecorder error.');
+    };
     recorder.onstop = () => {
       if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
-      const dur = (Date.now() - startMs) / 1000;
-      const blob = new Blob(chunksRef.current, { type: mimeType || 'video/webm' });
-      const clip: SessionClip = { id: uid('clip'), scriptTitle: activeScript.title, url: URL.createObjectURL(blob), ext, durationSec: dur, createdAt: new Date().toLocaleTimeString() };
+      const dur = Math.max(0.5, (Date.now() - startMs) / 1000);
+      const blob = new Blob(chunksRef.current, { type: actualMime });
+      recorderRef.current = null;
+      if (blob.size === 0) {
+        setStatusMsg('Recording was empty — try letting it run for at least 1 second and check camera permissions.');
+        return;
+      }
+      const clip: SessionClip = {
+        id: uid('clip'),
+        scriptTitle: activeScript.title,
+        url: URL.createObjectURL(blob),
+        ext: actualExt,
+        durationSec: dur,
+        sizeBytes: blob.size,
+        hasAudio,
+        createdAt: new Date().toLocaleTimeString(),
+      };
       setSessionClips((prev) => [clip, ...prev]);
       setPreviewClip(clip);
+      setStatusMsg(`Saved take (${formatClock(dur)} · ${formatBytes(blob.size)}) — watch or download now.`);
       logRehearsal(dur);
     };
-    recorder.start(250);
+
+    try {
+      recorder.start(500);
+    } catch {
+      try {
+        recorder.start();
+      } catch (err) {
+        if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+        setStatusMsg(`Recorder failed to start: ${err instanceof Error ? err.message : 'unknown error'}`);
+        return;
+      }
+    }
+
     recorderRef.current = recorder;
+    setRecElapsedSec(0);
     setRecording(true);
     setPlaying(true);
+    setStatusMsg('Recording started — click Stop when finished.');
   }, [activeScript.title, logRehearsal, settings.burnCaptions, settings.textColor]);
 
-  const startWithCountdown = () => {
-    if (recording) { recorderRef.current?.stop(); setRecording(false); setPlaying(false); return; }
-    if (!cameraOn) { setStatusMsg('Turn on your camera first to record a take.'); return; }
+  const startWithCountdown = async () => {
+    if (recording) { stopRecording(); return; }
+    if (countdown !== null) { setCountdown(null); setStatusMsg('Recording cancelled.'); return; }
+    if (!cameraOn) {
+      setStatusMsg('Turning on camera to record…');
+      const ok = await startCamera();
+      if (!ok) return;
+    }
     restart();
     if (settings.countdownSec === 0) beginRecordingNow();
-    else setCountdown(settings.countdownSec);
+    else {
+      setStatusMsg(`Starting in ${settings.countdownSec}s — click Cancel to abort.`);
+      setCountdown(settings.countdownSec);
+    }
+  };
+
+  // Drag resize handlers for Split width (col) and camera/slide height (row)
+  const startColResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingSplit('col');
+  };
+  const onColResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingSplit !== 'col' || !viewportRef.current) return;
+    const rect = viewportRef.current.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const pct = settings.cameraSide === 'left'
+      ? ((rect.width - relX) / rect.width) * 100
+      : (relX / rect.width) * 100;
+    const clamped = Math.round(Math.max(35, Math.min(78, pct)));
+    setSettings((s) => ({ ...s, splitScriptPct: clamped }));
+  };
+  const stopResize = () => setDraggingSplit(null);
+
+  const startRowResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingSplit('row');
+  };
+  const onRowResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingSplit !== 'row' || !rightColRef.current) return;
+    const rect = rightColRef.current.getBoundingClientRect();
+    const pct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+    const clamped = Math.round(Math.max(35, Math.min(85, pct)));
+    setSettings((s) => ({ ...s, cameraHeightPct: clamped }));
   };
 
   useEffect(() => {
@@ -705,11 +899,17 @@ export function App() {
           {TAB_DEFS.map(([id, label]) => (
             <button key={id} type="button" className={`nav-tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
               {label}
+              {id === 'takes' && sessionClips.length > 0 && <span className="tab-count tnum">{sessionClips.length}</span>}
             </button>
           ))}
         </nav>
 
         <div className="topbar-right">
+          {recording && (
+            <button type="button" className="rec-badge-header tnum" onClick={stopRecording} title="Stop recording">
+              <span className="rec-dot" style={{ background: '#fff' }} /> REC {formatClock(recElapsedSec)}
+            </button>
+          )}
           <button
             type="button"
             className="sync-badge"
@@ -759,16 +959,38 @@ export function App() {
                 </button>
               </div>
 
-              <div className="segmented" role="group" aria-label="Layout">
-                {([['split', 'Split'], ['crawl', 'Crawl'], ['captions', 'Captions'], ['classic', 'Overlay']] as Array<[PrompterMode, string]>).map(([m, label]) => (
-                  <button key={m} type="button" className={settings.mode === m ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, mode: m }))}>
-                    {label}
+              <div className="row-gap">
+                {settings.mode === 'split' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ border: '1px solid var(--rule)' }}
+                    onClick={() => setSettings((s) => ({ ...s, cameraSide: s.cameraSide === 'left' ? 'right' : 'left' }))}
+                    title="Move camera to the left or right side"
+                  >
+                    {settings.cameraSide === 'left' ? <PanelLeft size={14} /> : <PanelRight size={14} />}
+                    Cam: {settings.cameraSide === 'left' ? 'Left' : 'Right'}
                   </button>
-                ))}
+                )}
+                <div className="segmented" role="group" aria-label="Layout">
+                  {([['split', 'Split'], ['crawl', 'Crawl'], ['captions', 'Captions'], ['classic', 'Overlay']] as Array<[PrompterMode, string]>).map(([m, label]) => (
+                    <button key={m} type="button" className={settings.mode === m ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, mode: m }))}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className={`stage-viewport mode-${settings.mode} ${fullscreen ? 'fullscreen' : ''}`}>
+            <div
+              ref={viewportRef}
+              className={`stage-viewport mode-${settings.mode} ${settings.mode === 'split' ? `cam-${settings.cameraSide}` : ''} ${fullscreen ? 'fullscreen' : ''}`}
+              style={settings.mode === 'split' ? {
+                gridTemplateColumns: settings.cameraSide === 'left'
+                  ? `minmax(0, ${100 - settings.splitScriptPct}%) 12px minmax(0, ${settings.splitScriptPct}%)`
+                  : `minmax(0, ${settings.splitScriptPct}%) 12px minmax(0, ${100 - settings.splitScriptPct}%)`,
+              } : undefined}
+            >
               {settings.mode === 'split' && (
                 <div className="split-script-pane">
                   <div className="script-pane-fade-top" aria-hidden="true" />
@@ -794,25 +1016,49 @@ export function App() {
                 </div>
               )}
 
-              <div className="stage-right-column">
-                <div className="camera-box">
+              {settings.mode === 'split' && (
+                <div
+                  className={`split-resizer ${draggingSplit === 'col' ? 'dragging' : ''}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Drag to resize camera and script panes. Double-click to reset."
+                  title="Drag to resize (double-click to reset)"
+                  onPointerDown={startColResize}
+                  onPointerMove={onColResizeMove}
+                  onPointerUp={stopResize}
+                  onPointerCancel={stopResize}
+                  onDoubleClick={() => setSettings((s) => ({ ...s, splitScriptPct: 60, cameraHeightPct: 66 }))}
+                />
+              )}
+
+              <div ref={rightColRef} className="stage-right-column">
+                <div
+                  className={`camera-box ${recording ? 'is-recording' : ''}`}
+                  style={settings.mode === 'split' && settings.showSlideCard && (slides.length > 1 || currentSlideImage)
+                    ? { flex: `0 0 ${settings.cameraHeightPct}%` }
+                    : undefined}
+                >
                   <video ref={videoRef} playsInline muted autoPlay className={`camera-video ${settings.mirrorVideo ? 'mirrored' : ''}`} style={{ opacity: cameraOn ? 1 : 0 }} />
                   {!cameraOn && (
                     <div className="camera-fallback">
                       <CameraOff size={28} />
-                      <strong style={{ color: '#f2f0ea', fontSize: '0.96rem' }}>{cameraError ? 'Camera unavailable' : 'Camera is off'}</strong>
+                      <strong style={{ color: '#f2f0ea', fontSize: '0.96rem' }}>
+                        {startingCamera ? 'Starting camera…' : cameraError ? 'Camera unavailable' : 'Camera is off'}
+                      </strong>
                       {cameraError && <span style={{ fontSize: '0.82rem', maxWidth: 260 }}>{cameraError}</span>}
-                      <button type="button" className="btn btn-primary btn-sm" onClick={() => void startCamera()}>
-                        <Camera size={14} /> Turn on camera
+                      <button type="button" className="btn btn-primary btn-sm" disabled={startingCamera} onClick={() => void startCamera()}>
+                        <Camera size={14} /> {startingCamera ? 'Opening…' : 'Turn on camera'}
                       </button>
                     </div>
                   )}
                   {settings.showGuides && cameraOn && (<><div className="framing-grid" /><div className="eyeline-bar" /></>)}
                   <div className="stage-hud-top">
                     <div className="row-gap">
-                      <span className={`hud-pill tnum ${timerState}`}>
+                      <span className={`hud-pill tnum ${recording ? 'danger' : timerState}`}>
                         {recording && <span className="rec-dot" />}
-                        {remaining !== null ? `${remaining < 0 ? '-' : ''}${formatClock(Math.abs(remaining))}` : formatClock(elapsedSec)}
+                        {recording
+                          ? `REC ${formatClock(recElapsedSec)}`
+                          : (remaining !== null ? `${remaining < 0 ? '-' : ''}${formatClock(Math.abs(remaining))}` : formatClock(elapsedSec))}
                       </span>
                       {cameraOn && (
                         <span className="hud-pill" aria-label="Microphone level">
@@ -827,19 +1073,33 @@ export function App() {
                 </div>
 
                 {settings.mode === 'split' && settings.showSlideCard && (slides.length > 1 || currentSlideImage) && (
-                  <div className="split-slide-panel">
-                    {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
-                    <div className="row-between">
-                      <div style={{ minWidth: 0 }}>
-                        <div className="muted-tiny">Slide {currentSlide.index + 1} of {slides.length}</div>
-                        <strong style={{ fontSize: '0.92rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentSlide.title}</strong>
-                      </div>
-                      <div className="row-gap" style={{ flexWrap: 'nowrap', gap: 5 }}>
-                        <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex - 1)} disabled={activeSlideIndex <= 0} aria-label="Previous slide"><ChevronLeft size={15} /></button>
-                        <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex + 1)} disabled={activeSlideIndex >= slides.length - 1} aria-label="Next slide"><ChevronRight size={15} /></button>
+                  <>
+                    <div
+                      className={`row-resizer ${draggingSplit === 'row' ? 'dragging' : ''}`}
+                      role="separator"
+                      aria-orientation="horizontal"
+                      aria-label="Drag to resize camera height"
+                      title="Drag to resize camera height"
+                      onPointerDown={startRowResize}
+                      onPointerMove={onRowResizeMove}
+                      onPointerUp={stopResize}
+                      onPointerCancel={stopResize}
+                      onDoubleClick={() => setSettings((s) => ({ ...s, cameraHeightPct: 66 }))}
+                    />
+                    <div className="split-slide-panel" style={{ flex: 1 }}>
+                      {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
+                      <div className="row-between">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="muted-tiny">Slide {currentSlide.index + 1} of {slides.length}</div>
+                          <strong style={{ fontSize: '0.92rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentSlide.title}</strong>
+                        </div>
+                        <div className="row-gap" style={{ flexWrap: 'nowrap', gap: 5 }}>
+                          <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex - 1)} disabled={activeSlideIndex <= 0} aria-label="Previous slide"><ChevronLeft size={15} /></button>
+                          <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex + 1)} disabled={activeSlideIndex >= slides.length - 1} aria-label="Next slide"><ChevronRight size={15} /></button>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
 
@@ -883,9 +1143,15 @@ export function App() {
                   {playing ? <Pause size={16} /> : <Play size={16} />}
                   {playing ? 'Pause' : 'Play'}
                 </button>
-                <button type="button" className={`btn btn-record ${recording ? 'is-recording' : ''}`} onClick={startWithCountdown}>
+                <button type="button" className={`btn btn-record ${recording ? 'is-recording' : ''}`} disabled={startingCamera} onClick={() => void startWithCountdown()}>
                   {recording ? <Square size={14} /> : <Circle size={13} fill="currentColor" />}
-                  {recording ? 'Stop' : 'Record'}
+                  {startingCamera
+                    ? 'Starting…'
+                    : countdown !== null
+                      ? `Cancel (${countdown})`
+                      : recording
+                        ? `Stop · ${formatClock(recElapsedSec)}`
+                        : 'Record'}
                 </button>
                 <button type="button" className="icon-btn icon-btn-ghost" onClick={restart} title="Restart (R)" aria-label="Restart">
                   <RotateCcw size={16} />
@@ -919,7 +1185,7 @@ export function App() {
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSettings((s) => ({ ...s, mirrorVideo: !s.mirrorVideo }))} title="Mirror camera (M)">
                   <FlipHorizontal2 size={14} /> Mirror
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => (cameraOn ? stopCamera() : void startCamera())}>
+                <button type="button" className="btn btn-sm" onClick={() => { if (cameraOn) { if (recording) stopRecording(); stopCamera(); } else void startCamera(); }}>
                   {cameraOn ? <CameraOff size={14} /> : <Camera size={14} />}
                   {cameraOn ? 'Cam off' : 'Camera'}
                 </button>
@@ -1131,7 +1397,7 @@ export function App() {
                     <div key={c.id} className="banner">
                       <div>
                         <strong>{c.scriptTitle}</strong>
-                        <div className="muted-tiny tnum">{c.createdAt} · {formatClock(c.durationSec)} · .{c.ext}</div>
+                        <div className="muted-tiny tnum">{c.createdAt} · {formatClock(c.durationSec)} · {formatBytes(c.sizeBytes)} · .{c.ext}{c.hasAudio ? '' : ' · video only'}</div>
                       </div>
                       <div className="row-gap">
                         <button type="button" className="btn btn-sm" onClick={() => setPreviewClip(c)}>Play</button>
@@ -1202,6 +1468,17 @@ export function App() {
                   <button type="button" className={settings.textColor === 'white' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, textColor: 'white' }))}>White</button>
                   <button type="button" className={settings.textColor === 'gold' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, textColor: 'gold' }))}>Gold</button>
                 </div>
+              </div>
+              <div className="setting-row">
+                <span>Camera side (Split mode)</span>
+                <div className="segmented">
+                  <button type="button" className={settings.cameraSide === 'left' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, cameraSide: 'left' }))}>Left</button>
+                  <button type="button" className={settings.cameraSide === 'right' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, cameraSide: 'right' }))}>Right</button>
+                </div>
+              </div>
+              <div className="setting-row">
+                <span>Script / camera split ({settings.splitScriptPct}% / {100 - settings.splitScriptPct}%)</span>
+                <input type="range" min={35} max={78} value={settings.splitScriptPct} onChange={(e) => setSettings((s) => ({ ...s, splitScriptPct: Number(e.target.value) }))} />
               </div>
               <div className="setting-row">
                 <span>Show slide card below camera</span>
@@ -1279,16 +1556,27 @@ export function App() {
         )}
       </main>
 
+      {draggingSplit && (
+        <div className="resize-badge tnum">
+          {draggingSplit === 'col'
+            ? `Script ${settings.splitScriptPct}% · Camera ${100 - settings.splitScriptPct}%`
+            : `Camera height ${settings.cameraHeightPct}%`}
+        </div>
+      )}
+
       {previewClip && (
         <div className="modal-backdrop" onClick={() => setPreviewClip(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="row-between" style={{ marginBottom: 12 }}>
-              <h2 className="card-title" style={{ margin: 0 }}>{previewClip.scriptTitle} ({formatClock(previewClip.durationSec)})</h2>
+              <div>
+                <h2 className="card-title" style={{ margin: 0 }}>{previewClip.scriptTitle}</h2>
+                <div className="muted-tiny tnum">{formatClock(previewClip.durationSec)} · {formatBytes(previewClip.sizeBytes)} · .{previewClip.ext}{previewClip.hasAudio ? '' : ' · video only (no mic)'}</div>
+              </div>
               <button type="button" className="icon-btn" onClick={() => setPreviewClip(null)} aria-label="Close preview"><X size={15} /></button>
             </div>
-            <video src={previewClip.url} controls style={{ width: '100%', borderRadius: 12, background: '#000' }} />
+            <video src={previewClip.url} controls playsInline style={{ width: '100%', borderRadius: 12, background: '#000' }} />
             <div className="row-between" style={{ marginTop: 12 }}>
-              <span className="muted-tiny">Download to save permanently.</span>
+              <span className="muted-tiny">Saved in memory for this session — download to keep it.</span>
               <a href={previewClip.url} download={`stage-take-${previewClip.id}.${previewClip.ext}`} className="btn btn-primary"><Download size={14} /> Download .{previewClip.ext}</a>
             </div>
           </div>

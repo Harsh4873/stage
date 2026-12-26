@@ -8,7 +8,8 @@ Five hash-routed tabs (`#studio`, `#editor`, `#slides`, `#takes`, `#settings`) p
 
 - **Minimal single-bar interface:** One slim header combines navigation (`Studio`, `Script`, `Slides`, `Takes`, `Settings`) with no permanent sidebar squeezing the prompter. Pick or edit scripts directly from the quiet bar above the stage.
 - **Native smooth scrolling & clearer typography:** Full-width reading measure, soft top/bottom fade masks, calm eye-line guide, muted inline cues, and labeled `Speed` / `Text` controls with live numbers.
-- **Live camera + audio meter:** Clean uncluttered camera feed by default (framing guides optional in Settings), mirror toggle, device selectors, live `MediaRecorder` codec check, and script-only fallback when camera is off.
+- **Switchable & resizable Split view:** Flip the camera between `Left` and `Right`, drag the vertical divider to resize script vs. camera (`35%–78%`), and drag the horizontal divider to resize camera height above the slide card (double-click any divider to reset).
+- **Reliable one-click recording:** Clicking `Record` turns on the camera automatically if off (falling back to video-only when no mic is found), lets you cancel during countdown, shows a live `REC` timer and glowing border across tabs, flushes final frames before saving, validates non-empty blobs, and opens an instant playback/download modal (with a count badge on `Takes`).
 - **Four teleprompter layouts:**
   1. **Split Call (default)** — Skype-style 60/40 split with scrolling script text taking 60% on the left (with live Pace Coach badge, active reading band, wheel scrubbing, and click-to-jump slides) and your live camera occupying 40% on the top right above the current slide card.
   2. **Star Wars Crawl (Bottom)** — receding 3D perspective crawl over the lower video frame using an outer perspective wrapper with a clean top fade gradient.

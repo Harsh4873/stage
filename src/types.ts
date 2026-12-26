@@ -49,4 +49,7 @@ export interface PrompterSettings {
   burnCaptions: boolean; // composite captions onto exported video
   countdownSec: 0 | 3 | 5;
   textColor: 'gold' | 'white';
+  cameraSide: 'left' | 'right';
+  splitScriptPct: number; // 35..78 width allocated to script pane in Split mode
+  cameraHeightPct: number; // 35..85 height allocated to camera vs slide card in Split mode
 }
