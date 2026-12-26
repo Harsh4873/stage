@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -221,5 +221,8 @@ export function useStageSync(
     setMessage(undefined);
   }, []);
 
-  return { status, user, message, signIn, signOut, pushRecord };
+  return useMemo(
+    () => ({ status, user, message, signIn, signOut, pushRecord }),
+    [status, user, message, signIn, signOut, pushRecord],
+  );
 }

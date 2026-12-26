@@ -247,7 +247,6 @@ export function App() {
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedVideoId, setSelectedVideoId] = useState('');
   const [selectedAudioId, setSelectedAudioId] = useState('');
-  const [audioLevel, setAudioLevel] = useState(0);
   const [recording, setRecording] = useState(false);
   const [recElapsedSec, setRecElapsedSec] = useState(0);
   const [previewClip, setPreviewClip] = useState<SessionClip | null>(null);
@@ -269,6 +268,8 @@ export function App() {
   const chunksRef = useRef<Blob[]>([]);
   const burnRafRef = useRef<number | null>(null);
   const chimePlayedRef = useRef(false);
+  const audioMeterFillRef = useRef<HTMLDivElement | null>(null);
+  const beginRecordingNowRef = useRef<() => void>(() => undefined);
 
   const slides = useMemo(() => splitScriptIntoSlides(activeScript.content), [activeScript.content]);
   const captionLines = useMemo(() => flattenCaptionLines(slides), [slides]);
@@ -387,8 +388,8 @@ export function App() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
+    if (audioMeterFillRef.current) audioMeterFillRef.current.style.width = '0%';
     setCameraOn(false);
-    setAudioLevel(0);
   }, []);
 
   const startCamera = useCallback(async (vidId = selectedVideoId, audId = selectedAudioId): Promise<boolean> => {
@@ -459,7 +460,7 @@ export function App() {
   useEffect(() => () => stopCamera(), [stopCamera]);
 
   useEffect(() => {
-    if (!cameraOn || !streamRef.current || streamRef.current.getAudioTracks().length === 0) return;
+    if (tab !== 'studio' || !cameraOn || !streamRef.current || streamRef.current.getAudioTracks().length === 0) return;
     let raf = 0;
     let ctx: AudioContext | null = null;
     try {
@@ -473,13 +474,15 @@ export function App() {
         analyser.getByteTimeDomainData(data);
         let peak = 0;
         for (let i = 0; i < data.length; i += 1) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
-        setAudioLevel(Math.min(100, peak * 190));
+        if (audioMeterFillRef.current) {
+          audioMeterFillRef.current.style.width = `${Math.min(100, peak * 190)}%`;
+        }
         raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);
     } catch { /* meter optional */ }
     return () => { cancelAnimationFrame(raf); void ctx?.close(); };
-  }, [cameraOn]);
+  }, [cameraOn, tab]);
 
   // Smooth auto-scroll: native scrollTop for Split/Overlay, transform for Crawl
   useEffect(() => {
@@ -723,6 +726,8 @@ export function App() {
     setStatusMsg('Recording started — click Stop when finished.');
   }, [activeScript.title, logRehearsal, settings.burnCaptions, settings.textColor]);
 
+  beginRecordingNowRef.current = beginRecordingNow;
+
   const startWithCountdown = async () => {
     if (recording) { stopRecording(); return; }
     if (countdown !== null) { setCountdown(null); setStatusMsg('Recording cancelled.'); return; }
@@ -772,10 +777,14 @@ export function App() {
 
   useEffect(() => {
     if (countdown === null) return;
-    if (countdown === 0) { setCountdown(null); beginRecordingNow(); return; }
+    if (countdown === 0) {
+      setCountdown(null);
+      beginRecordingNowRef.current();
+      return;
+    }
     const id = window.setTimeout(() => setCountdown((c) => (c !== null ? c - 1 : null)), 1000);
     return () => window.clearTimeout(id);
-  }, [countdown, beginRecordingNow]);
+  }, [countdown]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1062,7 +1071,7 @@ export function App() {
                       </span>
                       {cameraOn && (
                         <span className="hud-pill" aria-label="Microphone level">
-                          <div className="audio-meter"><div className="audio-meter-fill" style={{ width: `${audioLevel}%` }} /></div>
+                          <div className="audio-meter"><div ref={audioMeterFillRef} className="audio-meter-fill" style={{ width: '0%' }} /></div>
                         </span>
                       )}
                     </div>
@@ -1103,7 +1112,15 @@ export function App() {
                 )}
               </div>
 
-              {countdown !== null && <div className="countdown-overlay tnum">{countdown}</div>}
+              {countdown !== null && (
+                <div
+                  className="countdown-overlay tnum"
+                  onClick={() => { setCountdown(null); setStatusMsg('Recording cancelled.'); }}
+                  title="Click to cancel"
+                >
+                  {countdown}
+                </div>
+              )}
 
               {settings.mode === 'crawl' && (
                 <div className="prompter-crawl-shell" onWheel={handleCrawlWheel} style={{ width: `${settings.overlayWidthPct}%`, background: `linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,${(settings.overlayOpacity * 0.55).toFixed(2)}) 34%, rgba(0,0,0,${Math.min(0.92, settings.overlayOpacity + 0.16).toFixed(2)}) 100%)` }}>
