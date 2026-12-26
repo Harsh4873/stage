@@ -142,8 +142,8 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
       <div class="tbl"><table>
         <thead><tr><th>Tab</th><th>Route</th><th>What it does</th></tr></thead>
         <tbody>
-          <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Live camera, audio meter, real-time pace coach (ahead/behind target), 4 prompter layouts, countdown recording, fullscreen, wheel scrubbing, and click-to-jump slides.</td></tr>
-          <tr><td><span class="tag a">Editor</span></td><td><code>#editor</code></td><td>Focused Markdown editor with quick-insert cue pills (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), Find &amp; Replace, readability stats (120/145/165 WPM estimates, long-sentence warnings), and cue-sheet export.</td></tr>
+          <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Minimal full-width stage with a single top script picker, native smooth-scrolling text at eye level, clean camera view (guides off by default), live pace pill when playing, labeled Speed/Text controls, and countdown recording.</td></tr>
+          <tr><td><span class="tag a">Script</span></td><td><code>#editor</code></td><td>Distraction-free Markdown editor with quick-insert cues (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), collapsible Find &amp; Replace, read-time estimates (120/145/165 WPM), and long-sentence warnings.</td></tr>
           <tr><td><span class="tag a">Slides</span></td><td><code>#slides</code></td><td>Visual slide card manager: batch-upload slide images, import PowerPoint (<code>.pptx</code>) text &amp; speaker notes, reorder slides, add/delete cards, and assign per-slide target durations with budget totals.</td></tr>
           <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Rehearsal log with practice totals, WPM/duration chart, inline take notes, CSV/JSON export, and session-only video take switcher so you can replay and download your best clip.</td></tr>
           <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Default layout, speed, font, Star Wars tilt, countdown, camera/mic selector, live browser codec capability check (VP9/VP8/MP4), keyboard shortcuts, and owner-vault sync diagnostics.</td></tr>
@@ -175,7 +175,7 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
 
     <section id="privacy">
       <h2>Storage, privacy and sync</h2>
-      <p>Scripts and rehearsal metadata live in <code>localStorage</code> under <code>harsh-stage-vault-v1</code> (preferences under <code>harsh-stage-settings-v2</code>). Signing in with Google syncs only <code>scripts</code>, <code>sessions</code>, and <code>meta</code> under <code>stage_users/{vaultId}</code>. Camera streams, slide images, and recorded video blobs never touch Firebase.</p>
+      <p>Scripts and rehearsal metadata live in <code>localStorage</code> under <code>harsh-stage-vault-v1</code> (preferences under <code>harsh-stage-settings-v3</code>). Signing in with Google syncs only <code>scripts</code>, <code>sessions</code>, and <code>meta</code> under <code>stage_users/{vaultId}</code>. Camera streams, slide images, and recorded video blobs never touch Firebase.</p>
     </section>
 
     <section id="faq">
