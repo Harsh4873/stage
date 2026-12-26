@@ -47,22 +47,22 @@ import {
 } from './vaultSync';
 
 const STORAGE_KEY = 'harsh-stage-vault-v1';
-const SETTINGS_KEY = 'harsh-stage-settings-v1';
+const SETTINGS_KEY = 'harsh-stage-settings-v2';
 const FOLDERS: ScriptFolder[] = ['3MT / Talks', 'Presentations', 'Thesis Defense', 'Interview STAR', 'Quick Scripts'];
 
 const DEFAULT_SETTINGS: PrompterSettings = {
-  mode: 'crawl',
+  mode: 'split',
   wpm: 145,
-  fontSize: 28,
-  crawlTiltDeg: 28,
-  overlayOpacity: 0.58,
-  overlayWidthPct: 86,
+  fontSize: 30,
+  crawlTiltDeg: 22,
+  overlayOpacity: 0.62,
+  overlayWidthPct: 88,
   mirrorVideo: true,
   showGuides: true,
   showSlideCard: true,
   burnCaptions: false,
   countdownSec: 3,
-  textColor: 'gold',
+  textColor: 'white',
 };
 
 type StageStore = Record<'scripts' | 'sessions' | 'meta', Record<string, VaultRecordEnvelope<Record<string, unknown>>>>;
@@ -619,7 +619,34 @@ export function App() {
 
   const remaining = activeScript.targetSeconds > 0 ? activeScript.targetSeconds - elapsedSec : null;
   const timerState = remaining === null ? '' : remaining <= 10 ? 'danger' : remaining <= 30 ? 'warn' : '';
-  const textCol = settings.textColor === 'gold' ? 'var(--gold)' : '#ffffff';
+  const textCol = settings.textColor === 'gold' ? 'var(--gold)' : '#f7f5f0';
+
+  const handleWheelScrub = (e: React.WheelEvent) => {
+    const trackH = trackRef.current?.scrollHeight ?? 900;
+    const maxScroll = Math.max(0, trackH - 120);
+    setScrollPx((prev) => Math.max(0, Math.min(maxScroll, prev + e.deltaY * 0.85)));
+  };
+
+  const renderScriptBlocks = (align: 'left' | 'center') => (
+    <>
+      {slides.map((sl) => (
+        <div
+          key={sl.index}
+          className={`script-slide-block ${sl.index === activeSlideIndex ? 'active-slide' : ''}`}
+          style={{ textAlign: align }}
+          onClick={() => jumpToSlide(sl.index)}
+        >
+          <div className="crawl-slide-head" style={{ textAlign: align }}>
+            Slide {sl.index + 1} · {sl.title}
+          </div>
+          {sl.lines.map((line, li) => (
+            <p key={li} style={{ margin: '0 0 18px' }}>{renderWithCueTags(line)}</p>
+          ))}
+        </div>
+      ))}
+      <div style={{ height: 320 }} />
+    </>
+  );
 
   return (
     <div>
@@ -636,9 +663,10 @@ export function App() {
         <div className="row-gap">
           <div className="segmented" role="group" aria-label="Prompter mode">
             {([
+              ['split', 'Split Call'],
               ['crawl', 'Star Wars Crawl'],
               ['captions', 'Captions'],
-              ['classic', 'Classic'],
+              ['classic', 'Overlay'],
             ] as Array<[PrompterMode, string]>).map(([m, label]) => (
               <button key={m} type="button" className={settings.mode === m ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, mode: m }))}>
                 {label}
@@ -757,108 +785,157 @@ export function App() {
             </div>
           )}
 
-          {/* LIVE CAMERA + PROMPTER VIEWPORT */}
-          <div className={`stage-viewport ${fullscreen ? 'fullscreen' : ''}`}>
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              autoPlay
-              className={`camera-video ${settings.mirrorVideo ? 'mirrored' : ''}`}
-              style={{ opacity: cameraOn ? 1 : 0 }}
-            />
-
-            {!cameraOn && (
-              <div className="camera-fallback">
-                <CameraOff size={34} />
-                <strong style={{ color: '#f0eee8' }}>{cameraError ? 'Camera unavailable' : 'Camera is off'}</strong>
-                <span style={{ fontSize: '0.84rem', maxWidth: 360 }}>
-                  {cameraError ?? 'Enable your camera to see yourself while the script rolls at the bottom — or rehearse in script-only mode right now.'}
-                </span>
-                <button type="button" className="btn btn-primary" onClick={() => void startCamera()}>
-                  <Camera size={15} /> Enable Camera & Mic
-                </button>
+          {/* LIVE STAGE: SPLIT CALL (60% script / 40% camera top-right) OR OVERLAY MODES */}
+          <div className={`stage-viewport mode-${settings.mode} ${fullscreen ? 'fullscreen' : ''}`}>
+            {/* SPLIT CALL: 60% SCRIPT ON THE LEFT */}
+            {settings.mode === 'split' && (
+              <div className="split-script-pane" onWheel={handleWheelScrub}>
+                <div className="split-script-header">
+                  <span className="chip tnum">Slide {currentSlide.index + 1} / {slides.length} · {currentSlide.title}</span>
+                  <span className="muted-tiny">Scroll or click a section to jump</span>
+                </div>
+                <div className="split-reading-band" aria-hidden="true" />
+                <div className="split-script-scroll">
+                  <div
+                    ref={trackRef}
+                    className="split-script-track"
+                    style={{
+                      color: textCol,
+                      fontSize: `${settings.fontSize}px`,
+                      transform: `translateY(${Math.round(112 - scrollPx)}px)`,
+                    }}
+                  >
+                    {renderScriptBlocks('left')}
+                  </div>
+                </div>
+                <div className="split-progress-bar" aria-hidden="true">
+                  <div style={{ width: `${Math.round(progressFraction * 100)}%` }} />
+                </div>
               </div>
             )}
 
-            {settings.showGuides && cameraOn && (
-              <>
-                <div className="framing-grid" />
-                <div className="eyeline-bar" title="Camera eye-line guide" />
-              </>
-            )}
+            {/* SHARED CAMERA PANE (Top-right 40% in Split Call, full-bleed in overlay modes) */}
+            <div className="stage-right-column">
+              <div className="camera-box">
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  autoPlay
+                  className={`camera-video ${settings.mirrorVideo ? 'mirrored' : ''}`}
+                  style={{ opacity: cameraOn ? 1 : 0 }}
+                />
 
-            <div className="stage-hud-top">
-              <div className="row-gap">
-                <span className={`hud-pill tnum ${timerState}`}>
-                  {recording && <span className="rec-dot" />}
-                  {remaining !== null
-                    ? `${remaining < 0 ? '-' : ''}${formatClock(Math.abs(remaining))}`
-                    : formatClock(elapsedSec)}
-                </span>
-                <span className="hud-pill tnum">{settings.wpm} WPM</span>
-                {cameraOn && (
-                  <span className="hud-pill" title="Mic level">
-                    <div className="audio-meter"><div className="audio-meter-fill" style={{ width: `${audioLevel}%` }} /></div>
-                  </span>
-                )}
-              </div>
-
-              <div className="row-gap" style={{ alignItems: 'flex-start' }}>
-                {settings.showSlideCard && (
-                  <div className="slide-pip">
-                    {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
-                    <strong>{currentSlide.title}</strong>
-                    <div style={{ opacity: 0.72, marginTop: 2 }}>Slide {currentSlide.index + 1} of {slides.length}</div>
+                {!cameraOn && (
+                  <div className="camera-fallback">
+                    <CameraOff size={30} />
+                    <strong style={{ color: '#f0eee8' }}>{cameraError ? 'Camera unavailable' : 'Camera is off'}</strong>
+                    <span style={{ fontSize: '0.82rem', maxWidth: 280 }}>
+                      {cameraError ?? 'Enable your camera to see yourself on the right while reading the script.'}
+                    </span>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => void startCamera()}>
+                      <Camera size={14} /> Enable Camera & Mic
+                    </button>
                   </div>
                 )}
-                <button type="button" className="hud-pill" onClick={() => setFullscreen((v) => !v)} title="Toggle fullscreen (F)">
-                  {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                </button>
+
+                {settings.showGuides && cameraOn && (
+                  <>
+                    <div className="framing-grid" />
+                    <div className="eyeline-bar" title="Camera eye-line guide" />
+                  </>
+                )}
+
+                <div className="stage-hud-top">
+                  <div className="row-gap">
+                    <span className={`hud-pill tnum ${timerState}`}>
+                      {recording && <span className="rec-dot" />}
+                      {remaining !== null
+                        ? `${remaining < 0 ? '-' : ''}${formatClock(Math.abs(remaining))}`
+                        : formatClock(elapsedSec)}
+                    </span>
+                    <span className="hud-pill tnum">{settings.wpm} WPM</span>
+                    {cameraOn && (
+                      <span className="hud-pill" title="Mic level">
+                        <div className="audio-meter"><div className="audio-meter-fill" style={{ width: `${audioLevel}%` }} /></div>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="row-gap" style={{ alignItems: 'flex-start' }}>
+                    {settings.mode !== 'split' && settings.showSlideCard && (
+                      <div className="slide-pip">
+                        {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
+                        <strong>{currentSlide.title}</strong>
+                        <div style={{ opacity: 0.72, marginTop: 2 }}>Slide {currentSlide.index + 1} of {slides.length}</div>
+                      </div>
+                    )}
+                    <button type="button" className="hud-pill" onClick={() => setFullscreen((v) => !v)} title="Toggle fullscreen (F)">
+                      {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    </button>
+                  </div>
+                </div>
               </div>
+
+              {settings.mode === 'split' && settings.showSlideCard && (
+                <div className="split-slide-panel">
+                  {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
+                  <div className="row-between">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="muted-tiny">Current slide ({currentSlide.index + 1} of {slides.length})</div>
+                      <strong style={{ fontSize: '0.92rem' }}>{currentSlide.title}</strong>
+                    </div>
+                    <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                      <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex - 1)} title="Prev slide">
+                        <ChevronLeft size={14} />
+                      </button>
+                      <button type="button" className="icon-btn" onClick={() => jumpToSlide(activeSlideIndex + 1)} title="Next slide">
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="muted-tiny tnum">
+                    {currentSlide.spokenWordCount} words · ~{estimateReadSeconds(currentSlide.spokenWordCount, settings.wpm)}s at {settings.wpm} WPM
+                  </div>
+                </div>
+              )}
             </div>
 
             {countdown !== null && <div className="countdown-overlay tnum">{countdown}</div>}
 
-            {/* MODE 1: STAR WARS BOTTOM CRAWL */}
+            {/* MODE: STAR WARS BOTTOM CRAWL (fixed for Safari/Chrome 3D clipping) */}
             {settings.mode === 'crawl' && (
               <div
                 className="prompter-crawl-shell"
+                onWheel={handleWheelScrub}
                 style={{
                   width: `${settings.overlayWidthPct}%`,
-                  background: `linear-gradient(to bottom, transparent 0%, rgba(0,0,0,${(settings.overlayOpacity * 0.7).toFixed(2)}) 40%, rgba(0,0,0,${settings.overlayOpacity.toFixed(2)}) 100%)`,
+                  background: `linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,${(settings.overlayOpacity * 0.55).toFixed(2)}) 34%, rgba(0,0,0,${Math.min(0.92, settings.overlayOpacity + 0.16).toFixed(2)}) 100%)`,
                 }}
               >
+                <div className="crawl-fade-top" aria-hidden="true" />
                 <div
                   className="crawl-plane"
                   style={{
-                    transform: `perspective(360px) rotateX(${settings.crawlTiltDeg}deg)`,
+                    transform: `rotateX(${settings.crawlTiltDeg}deg)`,
                   }}
                 >
                   <div
                     ref={trackRef}
                     className="crawl-track"
                     style={{
-                      color: textCol,
+                      color: settings.textColor === 'gold' ? 'var(--gold)' : '#f7f5f0',
                       fontSize: `${settings.fontSize}px`,
-                      transform: `translateY(${Math.round(145 - scrollPx)}px)`,
+                      transform: `translate3d(0, ${Math.round(92 - scrollPx)}px, 0)`,
                     }}
                   >
-                    {slides.map((sl) => (
-                      <div key={sl.index}>
-                        <div className="crawl-slide-head">{sl.title}</div>
-                        {sl.lines.map((line, li) => (
-                          <p key={li} style={{ margin: '0 0 14px' }}>{renderWithCueTags(line)}</p>
-                        ))}
-                      </div>
-                    ))}
-                    <div style={{ height: 260 }} />
+                    {renderScriptBlocks('center')}
                   </div>
                 </div>
               </div>
             )}
 
-            {/* MODE 2: ROLLING BOTTOM CAPTIONS */}
+            {/* MODE: ROLLING BOTTOM CAPTIONS */}
             {settings.mode === 'captions' && (
               <div
                 className="prompter-captions-shell"
@@ -881,10 +958,11 @@ export function App() {
               </div>
             )}
 
-            {/* MODE 3: CLASSIC EYE-LEVEL TELEPROMPTER */}
+            {/* MODE: CLASSIC OVERLAY TELEPROMPTER */}
             {settings.mode === 'classic' && (
               <div
                 className="prompter-classic-shell"
+                onWheel={handleWheelScrub}
                 style={{
                   width: `${Math.min(78, settings.overlayWidthPct)}%`,
                   background: `rgba(8, 8, 7, ${settings.overlayOpacity.toFixed(2)})`,
@@ -899,15 +977,7 @@ export function App() {
                     transform: `translateY(${Math.round(120 - scrollPx)}px)`,
                   }}
                 >
-                  {slides.map((sl) => (
-                    <div key={sl.index}>
-                      <div className="crawl-slide-head" style={{ textAlign: 'left' }}>{sl.title}</div>
-                      {sl.lines.map((line, li) => (
-                        <p key={li} style={{ margin: '0 0 14px' }}>{renderWithCueTags(line)}</p>
-                      ))}
-                    </div>
-                  ))}
-                  <div style={{ height: 260 }} />
+                  {renderScriptBlocks('left')}
                 </div>
               </div>
             )}
@@ -968,14 +1038,18 @@ export function App() {
                     <input type="range" min={14} max={44} value={settings.crawlTiltDeg} onChange={(e) => setSettings((s) => ({ ...s, crawlTiltDeg: Number(e.target.value) }))} />
                   </div>
                 )}
-                <div className="slider-row">
-                  <span>Backdrop ({Math.round(settings.overlayOpacity * 100)}%)</span>
-                  <input type="range" min={0.2} max={0.95} step={0.05} value={settings.overlayOpacity} onChange={(e) => setSettings((s) => ({ ...s, overlayOpacity: Number(e.target.value) }))} />
-                </div>
-                <div className="slider-row">
-                  <span>Width ({settings.overlayWidthPct}%)</span>
-                  <input type="range" min={50} max={100} value={settings.overlayWidthPct} onChange={(e) => setSettings((s) => ({ ...s, overlayWidthPct: Number(e.target.value) }))} />
-                </div>
+                {settings.mode !== 'split' && (
+                  <>
+                    <div className="slider-row">
+                      <span>Backdrop ({Math.round(settings.overlayOpacity * 100)}%)</span>
+                      <input type="range" min={0.2} max={0.95} step={0.05} value={settings.overlayOpacity} onChange={(e) => setSettings((s) => ({ ...s, overlayOpacity: Number(e.target.value) }))} />
+                    </div>
+                    <div className="slider-row">
+                      <span>Width ({settings.overlayWidthPct}%)</span>
+                      <input type="range" min={50} max={100} value={settings.overlayWidthPct} onChange={(e) => setSettings((s) => ({ ...s, overlayWidthPct: Number(e.target.value) }))} />
+                    </div>
+                  </>
+                )}
                 <div className="row-gap" style={{ marginTop: 4 }}>
                   <button type="button" className="btn btn-sm" onClick={() => setSettings((s) => ({ ...s, textColor: s.textColor === 'gold' ? 'white' : 'gold' }))}>
                     Text: {settings.textColor === 'gold' ? 'Gold' : 'White'}

@@ -1,4 +1,4 @@
-export type PrompterMode = 'crawl' | 'captions' | 'classic';
+export type PrompterMode = 'split' | 'crawl' | 'captions' | 'classic';
 
 export type ScriptFolder =
   | '3MT / Talks'
