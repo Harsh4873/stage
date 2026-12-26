@@ -106,6 +106,48 @@ export function formatClock(seconds: number): string {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
+export interface ReadabilityReport {
+  words: number;
+  cueCount: number;
+  sentences: number;
+  avgWordsPerSentence: number;
+  longSentences: Array<{ text: string; words: number }>;
+  est120Sec: number;
+  est145Sec: number;
+  est165Sec: number;
+}
+
+export function analyzeScriptReadability(markdown: string): ReadabilityReport {
+  const words = countSpokenWords(markdown);
+  const cueCount = [...markdown.matchAll(CUE_TAG_PATTERN)].length;
+  const plain = markdown
+    .replace(/^#{1,3}\s+.*$/gm, ' ')
+    .replace(/^---+$/gm, ' ')
+    .replace(CUE_TAG_PATTERN, ' ')
+    .trim();
+  const rawSentences = plain ? (plain.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? []) : [];
+  const cleanedSentences = rawSentences.map((s) => s.replace(/\s+/g, ' ').trim()).filter((s) => countSpokenWords(s) > 0);
+  const longSentences = cleanedSentences
+    .map((text) => ({ text, words: countSpokenWords(text) }))
+    .filter((item) => item.words > 28);
+  return {
+    words,
+    cueCount,
+    sentences: cleanedSentences.length,
+    avgWordsPerSentence: cleanedSentences.length > 0 ? Math.round((words / cleanedSentences.length) * 10) / 10 : 0,
+    longSentences,
+    est120Sec: estimateReadSeconds(words, 120),
+    est145Sec: estimateReadSeconds(words, 145),
+    est165Sec: estimateReadSeconds(words, 165),
+  };
+}
+
+export function rebuildMarkdownFromSlides(slides: Array<{ title: string; rawText: string }>): string {
+  return slides
+    .map((s, i) => `## ${s.title.trim() || `Slide ${i + 1}`}\n${s.rawText.trim()}`)
+    .join('\n\n---\n\n');
+}
+
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, '&')

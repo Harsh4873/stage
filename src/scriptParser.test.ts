@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeScriptReadability,
   countSpokenWords,
   estimateReadSeconds,
   flattenCaptionLines,
   formatClock,
+  rebuildMarkdownFromSlides,
   recommendedWpm,
   splitScriptIntoSlides,
 } from './scriptParser';
@@ -40,5 +42,13 @@ describe('stage script parser', () => {
     expect(estimateReadSeconds(150, 150)).toBe(60);
     expect(recommendedWpm(450, 180)).toBe(150);
     expect(formatClock(185)).toBe('3:05');
+  });
+
+  it('analyzes script readability and flags long sentences', () => {
+    const long = Array.from({ length: 32 }, (_, i) => `word${i}`).join(' ') + '.';
+    const report = analyzeScriptReadability(`## Hook\nShort line [PAUSE]. ${long}`);
+    expect(report.cueCount).toBe(1);
+    expect(report.longSentences).toHaveLength(1);
+    expect(rebuildMarkdownFromSlides([{ title: 'A', rawText: 'Body A' }, { title: 'B', rawText: 'Body B' }])).toContain('---');
   });
 });

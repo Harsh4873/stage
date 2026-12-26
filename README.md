@@ -4,14 +4,17 @@ Camera-enabled rehearsal studio, bottom Star Wars crawl, rolling captions, slide
 
 ## Features
 
-- **Live camera + audio meter:** Full-bleed preview with mirror toggle, rule-of-thirds & eye-line guides, camera/mic selector, and script-only fallback when no camera is active.
+Five hash-routed tabs (`#studio`, `#editor`, `#slides`, `#takes`, `#settings`) plus documentation at `https://harsh.bet/stage/documentation/`:
+
+- **Live camera + audio meter:** Full-bleed preview with mirror toggle, rule-of-thirds & eye-line guides, camera/mic selector, live `MediaRecorder` codec check, and script-only fallback when no camera is active.
 - **Four teleprompter layouts:**
-  1. **Split Call (default)** — Skype-style 60/40 split with scrolling script text taking 60% on the left (with active reading band, wheel scrubbing, and click-to-jump slides) and your live camera occupying 40% on the top right above the current slide card.
+  1. **Split Call (default)** — Skype-style 60/40 split with scrolling script text taking 60% on the left (with live Pace Coach badge, active reading band, wheel scrubbing, and click-to-jump slides) and your live camera occupying 40% on the top right above the current slide card.
   2. **Star Wars Crawl (Bottom)** — receding 3D perspective crawl over the lower video frame using an outer perspective wrapper with a clean top fade gradient.
   3. **Rolling Captions (Bottom)** — broadcast-style lower-third caption band highlighting the active sentence.
   4. **Overlay** — centered scrolling pane over the video feed.
-- **On-device video recording:** Record clean camera takes or burn captions directly into the exported video using `MediaRecorder` + canvas compositing. Recorded clips never leave the browser.
-- **Slide-synced scripts & `.pptx` import:** Split scripts by `## Heading` or `---`, attach local slide images per section, highlight `[PAUSE]` / `[SMILE]` / `[ADVANCE]` cues (excluded from WPM counts), and import PowerPoint slide text & speaker notes right in the browser.
+- **Editor & readability:** Cue quick-insert buttons, Find & Replace, speaking readability panel (120/145/165 WPM estimates + >28-word sentence warnings), and Markdown export.
+- **Visual slides & deck manager:** Add/delete/reorder slides, edit titles/notes inline, attach local slide images per section, copy timing sheets, and import `.pptx` speaker notes right in the browser.
+- **Takes & history library:** Rehearsal KPIs, filter by script, inline notes, delete, CSV export, and multi-clip in-session video playback (clips stay local).
 - **3MT & interview pacing:** Free, 1:30 STAR, 3:00 3MT (with amber/red warnings and end chime), 5:00, and 10:00 timers with one-click target WPM matching.
 - **Optional owner-vault sync:** Scripts and rehearsal logs work offline and optionally sync under `stage_users/{vaultId}`. Video files never sync.
 

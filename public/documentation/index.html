@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cut">
+<title>Stage · Documentation</title>
+<meta name="description" content="Camera teleprompter with 60/40 Split Call layout, fixed Star Wars bottom crawl, rolling captions, slide deck manager, 3MT timer, and local video recording.">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" type="image/png" href="/stage/favicon.png">
+<style>
+:root{
+  --accent:#b9383c;--accent-ink:var(--accent);
+  --bg:#f7f7f5;--panel:#ffffff;--panel-2:#f1f1ee;--ink:#17181b;--ink-2:#4a4d55;--ink-3:#7a7e88;
+  --line:#e3e3df;--code:#f3f2ee;--shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.05);
+  --soft:color-mix(in oklab,var(--accent) 12%,transparent);
+  --soft-2:color-mix(in oklab,var(--accent) 22%,transparent);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --r:14px;
+}
+@media (prefers-color-scheme:dark){:root{--accent-ink:color-mix(in oklab,var(--accent) 55%,#fff);
+  --bg:#0e0f12;--panel:#16181d;--panel-2:#1c1f25;--ink:#eceef2;--ink-2:#b7bcc6;--ink-3:#868c98;
+  --line:#272b33;--code:#1b1e24;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.25);
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);overflow-x:hidden}
+a{color:var(--accent-ink);text-underline-offset:2px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.bar{position:sticky;top:0;z-index:5;backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);
+  background:color-mix(in oklab,var(--bg) 82%,transparent);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
+.bar-in{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:10px 20px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;color:var(--ink);text-decoration:none}
+.dot{width:22px;height:22px;border-radius:7px;background:var(--accent);flex:none}
+.brand small{color:var(--ink-3);font-weight:500}
+.bar .sp{flex:1}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
+  background:var(--panel);color:var(--ink);text-decoration:none;font-size:14px;font-weight:550;white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:var(--accent-ink);color:#fff}
+.hero{max-width:1180px;margin:0 auto;padding:44px 20px 8px}
+.eyebrow{display:inline-flex;font:600 12px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;
+  color:var(--accent-ink);background:var(--soft);padding:7px 10px;border-radius:999px}
+.hero h1{font-size:clamp(32px,6vw,52px);line-height:1.06;letter-spacing:-.02em;margin:16px 0 10px}
+.hero p.lede{font-size:clamp(17px,2.2vw,20px);color:var(--ink-2);max-width:760px;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{font-size:13px;padding:5px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--ink-2)}
+.wrap{max-width:1180px;margin:0 auto;padding:24px 20px 80px;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px}
+nav.toc{position:sticky;top:76px;align-self:start;max-height:calc(100vh - 96px);overflow:auto;font-size:14px}
+nav.toc b{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-3);margin-bottom:8px}
+nav.toc a{display:block;padding:6px 10px;border-left:2px solid var(--line);color:var(--ink-2);text-decoration:none}
+nav.toc a.on{color:var(--ink);border-left-color:var(--accent-ink);background:var(--soft);border-radius:0 8px 8px 0}
+nav.toc details summary{display:none}
+main{min-width:0}
+section{scroll-margin-top:80px;padding-top:8px;margin-bottom:52px}
+h2{font-size:clamp(24px,3.2vw,30px);letter-spacing:-.01em;margin:0 0 8px;display:flex;align-items:center;gap:10px}
+h2 .n{font:600 13px/1 var(--mono);color:var(--accent-ink);background:var(--soft);padding:6px 8px;border-radius:8px}
+h3{font-size:19px;margin:26px 0 8px}
+.sub{color:var(--ink-2);margin:0 0 18px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));margin:18px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;box-shadow:var(--shadow)}
+.card h4{margin:0 0 6px;font-size:16px}
+.card p{margin:0;color:var(--ink-2);font-size:14.5px}
+.stat{font:700 clamp(24px,3vw,30px)/1.1 var(--sans);letter-spacing:-.02em}
+.stat+small{color:var(--ink-3);font-size:13px}
+.flow{display:flex;align-items:stretch;gap:0;margin:20px 0;overflow-x:auto}
+.flow .step{flex:1 1 0;min-width:145px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.flow .step b{display:block;font-size:15px}
+.flow .step span{display:block;color:var(--ink-2);font-size:13.5px;margin-top:4px}
+.flow .step .k{font:600 11px/1 var(--mono);color:var(--accent-ink);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;display:block}
+.flow .arrow{flex:0 0 28px;display:grid;place-items:center;color:var(--ink-3)}
+.flow .arrow::before{content:"→";font-size:20px}
+@media (max-width:760px){.flow{flex-direction:column}.flow .arrow::before{content:"↓"}}
+.note{border:1px solid var(--soft-2);background:var(--soft);border-radius:var(--r);padding:14px 16px;margin:18px 0}
+.note.warn{border-color:color-mix(in oklab,#d97706 40%,transparent);background:color-mix(in oklab,#d97706 10%,transparent)}
+.note b:first-child{display:block;margin-bottom:2px}
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);margin:16px 0;background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);background:var(--panel-2)}
+tr:last-child td{border-bottom:0}
+code{font:13.5px var(--mono);background:var(--code);padding:1px 5px;border-radius:5px;word-break:break-word}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;font:13px/1.55 var(--mono)}
+dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:14px 0}
+dl.kv dt{font-weight:600}
+dl.kv dd{margin:0;color:var(--ink-2)}
+@media (max-width:560px){dl.kv{grid-template-columns:1fr}dl.kv dd{margin-bottom:8px}}
+.tag{display:inline-block;font:600 12px/1 var(--sans);padding:5px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink-2);margin:2px 4px 2px 0}
+.tag.a{background:var(--soft);border-color:var(--soft-2);color:var(--accent-ink)}
+details.faq{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:10px 0}
+details.faq summary{cursor:pointer;font-weight:600}
+details.faq p{margin:8px 0 0;color:var(--ink-2)}
+.eq{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:14px 16px;margin:14px 0;font-family:var(--mono);font-size:14px}
+footer{border-top:1px solid var(--line);color:var(--ink-3);font-size:14px}
+footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center}
+@media (max-width:900px){
+  .wrap{grid-template-columns:1fr;gap:12px;padding-top:12px}
+  nav.toc{position:static;max-height:none}
+  nav.toc details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+  nav.toc details summary{display:block;cursor:pointer;font-weight:600}
+  nav.toc b{display:none}
+  .hero{padding-top:28px}
+}
+</style>
+</head>
+<body>
+<header class="bar"><div class="bar-in">
+  <a class="brand" href="../"><span class="dot" aria-hidden="true"></span>Stage <small>Documentation</small></a>
+  <span class="sp"></span>
+  <a class="btn" href="/documentation/">All Help</a>
+  <a class="btn primary" href="../">Open Stage</a>
+</div></header>
+<div class="hero">
+  <span class="eyebrow">Documentation</span>
+  <h1>Stage</h1>
+  <p class="lede">A camera-enabled teleprompter and rehearsal studio with a Skype-style 60/40 Split Call view, Star Wars crawl, rolling captions, slide timing, and local recording.</p>
+  <div class="meta"><span class="chip">harsh.bet/stage</span><span class="chip">Updated December 25, 2026</span></div>
+</div>
+<div class="wrap">
+  <nav class="toc" aria-label="On this page"><details open><summary>Contents</summary><b>On this page</b></details></nav>
+  <main id="content">
+
+    <section id="overview">
+      <h2>Overview</h2>
+      <p class="sub">A camera-enabled teleprompter and talk rehearsal studio designed for 3-Minute Thesis pitches, slide presentations, thesis defenses, and interview prep.</p>
+      <div class="grid">
+        <div class="card"><h4>Split Call (default)</h4><p>Skype-style 60/40 layout: your scrolling script takes 60% on the left with an eye-line reading band, and your live camera sits in the top-right 40% above the current slide card.</p></div>
+        <div class="card"><h4>4 live layouts</h4><p>Switch cleanly between <b>Split Call</b>, <b>Star Wars Crawl</b>, <b>Captions</b>, and <b>Overlay</b> without interrupting your camera feed.</p></div>
+        <div class="card"><h4>On-device video recording</h4><p>Record clean camera takes or burn bottom captions onto the exported clip via <code>MediaRecorder</code>. Video files never upload anywhere.</p></div>
+        <div class="card"><h4>Slide &amp; PPTX synced</h4><p>Split scripts with <code>## Heading</code> or <code>---</code>, attach slide images, import <code>.pptx</code> notes in-browser, and track per-slide time budgets.</p></div>
+      </div>
+      <div class="grid">
+        <div class="card"><div class="stat">60 / 40</div><small>default script-to-camera Split Call ratio</small></div>
+        <div class="card"><div class="stat">5</div><small>dedicated tabs: Studio, Editor, Slides, Takes, Settings</small></div>
+        <div class="card"><div class="stat">3:00</div><small>built-in 3MT mode with amber/red warnings &amp; chime</small></div>
+        <div class="card"><div class="stat">0 MB</div><small>video uploaded — takes stay strictly in RAM until saved</small></div>
+      </div>
+    </section>
+
+    <section id="tabs">
+      <h2>Tabs and workflows</h2>
+      <div class="tbl"><table>
+        <thead><tr><th>Tab</th><th>Route</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Live camera, audio meter, real-time pace coach (ahead/behind target), 4 prompter layouts, countdown recording, fullscreen, wheel scrubbing, and click-to-jump slides.</td></tr>
+          <tr><td><span class="tag a">Editor</span></td><td><code>#editor</code></td><td>Focused Markdown editor with quick-insert cue pills (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), Find &amp; Replace, readability stats (120/145/165 WPM estimates, long-sentence warnings), and cue-sheet export.</td></tr>
+          <tr><td><span class="tag a">Slides</span></td><td><code>#slides</code></td><td>Visual slide card manager: batch-upload slide images, import PowerPoint (<code>.pptx</code>) text &amp; speaker notes, reorder slides, add/delete cards, and assign per-slide target durations with budget totals.</td></tr>
+          <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Rehearsal log with practice totals, WPM/duration chart, inline take notes, CSV/JSON export, and session-only video take switcher so you can replay and download your best clip.</td></tr>
+          <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Default layout, speed, font, Star Wars tilt, countdown, camera/mic selector, live browser codec capability check (VP9/VP8/MP4), keyboard shortcuts, and owner-vault sync diagnostics.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="shortcuts">
+      <h2>Keyboard shortcuts</h2>
+      <div class="tbl"><table>
+        <thead><tr><th>Key</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td><code>Space</code></td><td>Play / Pause auto-scroll</td></tr>
+          <tr><td><code>↑</code> / <code>↓</code></td><td>Increase / decrease reading speed by 10 WPM</td></tr>
+          <tr><td><code>←</code> / <code>→</code></td><td>Jump to previous / next slide</td></tr>
+          <tr><td><code>R</code></td><td>Restart script and timer</td></tr>
+          <tr><td><code>M</code></td><td>Mirror / unmirror camera preview</td></tr>
+          <tr><td><code>F</code> / <code>Esc</code></td><td>Enter / exit fullscreen studio</td></tr>
+          <tr><td>Mouse wheel</td><td>Scrub smoothly forward or backward in Split, Crawl, or Overlay modes</td></tr>
+        </tbody>
+      </table></div>
+      <div class="eq">estimated_seconds = round((spoken_words / wpm) × 60)  ·  cues like [PAUSE] are excluded</div>
+    </section>
+
+    <section id="crawl">
+      <h2>Why the Star Wars crawl works smoothly now</h2>
+      <p>The outer viewport applies <code>perspective: 420px</code> and clips overflow without placing a CSS mask or overflow clamp on the 3D-rotated plane itself. A separate top gradient fade creates the receding horizon so text renders cleanly across Chrome, Safari, and mobile browsers without clipping or vanishing.</p>
+    </section>
+
+    <section id="privacy">
+      <h2>Storage, privacy and sync</h2>
+      <p>Scripts and rehearsal metadata live in <code>localStorage</code> under <code>harsh-stage-vault-v1</code> (preferences under <code>harsh-stage-settings-v2</code>). Signing in with Google syncs only <code>scripts</code>, <code>sessions</code>, and <code>meta</code> under <code>stage_users/{vaultId}</code>. Camera streams, slide images, and recorded video blobs never touch Firebase.</p>
+    </section>
+
+    <section id="faq">
+      <h2>Limits and FAQ</h2>
+      <details class="faq"><summary>Can I rehearse without a camera or microphone?</summary><p>Yes. Click Play right away in Split Call or any other mode — the camera panel falls back gracefully until you grant permission.</p></details>
+      <details class="faq"><summary>Are recorded videos saved if I refresh the tab?</summary><p>No — recorded blobs stay strictly in memory to keep hosting free and private. Always click Download inside the Takes tab before closing Stage.</p></details>
+      <details class="faq"><summary>Why does Burned-In export look simpler than Star Wars Crawl?</summary><p>Canvas compositing burns clean, high-contrast bottom captions onto the recorded video for maximum readability and reliable 30 fps encoding.</p></details>
+    </section>
+
+  </main>
+</div>
+<footer><div class="in">
+  <span>Stage · harsh.bet</span>
+  <a href="../">Back to Stage</a>
+  <a href="/documentation/">All apps help</a>
+  <a href="https://github.com/Harsh4873/stage">Source on GitHub</a>
+</div></footer>
+<script>
+(function(){
+  var nav=document.querySelector('nav.toc details'),secs=[].slice.call(document.querySelectorAll('main section[id]'));
+  secs.forEach(function(s,i){
+    var h=s.querySelector('h2');if(!h)return;
+    var n=document.createElement('span');n.className='n';n.textContent=String(i+1).padStart(2,'0');h.prepend(n);
+    var a=document.createElement('a');a.href='#'+s.id;a.textContent=h.textContent.replace(/^\d+/,'').trim();nav.appendChild(a);
+  });
+  if(matchMedia('(max-width:900px)').matches)nav.open=false;
+  nav.addEventListener('click',function(e){if(e.target.tagName==='A'&&matchMedia('(max-width:900px)').matches)nav.open=false});
+  var links=[].slice.call(nav.querySelectorAll('a'));
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){links.forEach(function(l){l.classList.toggle('on',l.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-20% 0px -70% 0px'});
+    secs.forEach(function(s){io.observe(s)});
+  }
+})();
+</script>
+</body>
+</html>
