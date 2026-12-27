@@ -52,4 +52,6 @@ export interface PrompterSettings {
   cameraSide: 'left' | 'right';
   splitScriptPct: number; // 35..78 width allocated to script pane in Split mode
   cameraHeightPct: number; // 35..85 height allocated to camera vs slide card in Split mode
+  fontFamily: 'sans' | 'serif';
+  lineSpacing: 'cozy' | 'normal' | 'airy';
 }

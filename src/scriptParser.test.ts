@@ -3,11 +3,13 @@ import {
   analyzeScriptReadability,
   countSpokenWords,
   estimateReadSeconds,
+  exportScriptToSrt,
   flattenCaptionLines,
   formatClock,
   rebuildMarkdownFromSlides,
   recommendedWpm,
   splitScriptIntoSlides,
+  stripToPlainText,
 } from './scriptParser';
 
 describe('stage script parser', () => {
@@ -50,5 +52,15 @@ describe('stage script parser', () => {
     expect(report.cueCount).toBe(1);
     expect(report.longSentences).toHaveLength(1);
     expect(rebuildMarkdownFromSlides([{ title: 'A', rawText: 'Body A' }, { title: 'B', rawText: 'Body B' }])).toContain('---');
+  });
+
+  it('strips cues and markdown for plain text and generates timed SRT subtitles', () => {
+    const md = '## Intro\nHello there [PAUSE].\n\n---\n\n## Point\nThis is a clean timed caption.';
+    expect(stripToPlainText(md)).toBe('Intro\nHello there.\n\nPoint\nThis is a clean timed caption.');
+    const srt = exportScriptToSrt(md, 120);
+    expect(srt).toContain('00:00:00,000 --> ');
+    expect(srt).toContain('Hello there.');
+    expect(srt).toContain('This is a clean timed caption.');
+    expect(srt).not.toContain('[PAUSE]');
   });
 });

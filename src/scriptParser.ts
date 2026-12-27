@@ -148,6 +148,53 @@ export function rebuildMarkdownFromSlides(slides: Array<{ title: string; rawText
     .join('\n\n---\n\n');
 }
 
+export function stripToPlainText(markdown: string): string {
+  return markdown
+    .replace(/\r\n/g, '\n')
+    .replace(/^---+$/gm, '')
+    .replace(/^#{1,3}\s+(.+)$/gm, '$1')
+    .replace(CUE_TAG_PATTERN, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+([.,!?;:])/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
+    .trim();
+}
+
+function formatSrtTime(totalSeconds: number): string {
+  const clamped = Math.max(0, totalSeconds);
+  const ms = Math.round((clamped - Math.floor(clamped)) * 1000);
+  const whole = Math.floor(clamped);
+  const s = whole % 60;
+  const m = Math.floor(whole / 60) % 60;
+  const h = Math.floor(whole / 3600);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(ms === 1000 ? 999 : ms).padStart(3, '0')}`;
+}
+
+export function exportScriptToSrt(markdown: string, wpm: number): string {
+  const safeWpm = Math.max(60, Math.min(300, wpm || 145));
+  const lines = flattenCaptionLines(splitScriptIntoSlides(markdown));
+  const cues: string[] = [];
+  let cursor = 0;
+  for (const line of lines) {
+    const clean = line.text
+      .replace(CUE_TAG_PATTERN, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([.,!?;:])/g, '$1')
+      .trim();
+    if (!clean) continue;
+    const words = Math.max(1, countSpokenWords(clean));
+    const duration = Math.max(1.2, (words / safeWpm) * 60);
+    const start = cursor;
+    const end = cursor + duration;
+    cues.push(`${cues.length + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(end)}\n${clean}`);
+    cursor = end + 0.15;
+  }
+  return cues.join('\n\n') + (cues.length > 0 ? '\n' : '');
+}
+
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, '&')

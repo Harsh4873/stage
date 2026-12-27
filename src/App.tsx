@@ -13,6 +13,7 @@ import {
   Download,
   FileUp,
   FlipHorizontal2,
+  HelpCircle,
   Maximize2,
   Minimize2,
   Moon,
@@ -34,12 +35,14 @@ import {
   analyzeScriptReadability,
   countSpokenWords,
   estimateReadSeconds,
+  exportScriptToSrt,
   flattenCaptionLines,
   formatClock,
   importPptxToScript,
   rebuildMarkdownFromSlides,
   recommendedWpm,
   splitScriptIntoSlides,
+  stripToPlainText,
 } from './scriptParser';
 import type {
   PrompterMode,
@@ -81,6 +84,8 @@ const DEFAULT_SETTINGS: PrompterSettings = {
   cameraSide: 'right',
   splitScriptPct: 60,
   cameraHeightPct: 66,
+  fontFamily: 'sans',
+  lineSpacing: 'normal',
 };
 
 type StageStore = Record<'scripts' | 'sessions' | 'meta', Record<string, VaultRecordEnvelope<Record<string, unknown>>>>;
@@ -250,7 +255,25 @@ export function App() {
   const [recording, setRecording] = useState(false);
   const [recElapsedSec, setRecElapsedSec] = useState(0);
   const [previewClip, setPreviewClip] = useState<SessionClip | null>(null);
+  const [previewRate, setPreviewRate] = useState(1);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
   const [draggingSplit, setDraggingSplit] = useState<'col' | 'row' | null>(null);
+
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const showToast = useCallback((message: string, undo?: () => void) => {
+    setToast({ id: Date.now(), message, undo });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const id = window.setTimeout(() => setToast(null), 8000);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  useEffect(() => {
+    if (previewVideoRef.current) previewVideoRef.current.playbackRate = previewRate;
+  }, [previewRate, previewClip]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const rightColRef = useRef<HTMLDivElement | null>(null);
@@ -352,11 +375,41 @@ export function App() {
   const deleteScript = (id: string) => {
     if (scripts.length <= 1) return;
     const prev = storeRef.current.scripts[id];
+    const title = (prev?.data as unknown as ScriptDoc | undefined)?.title ?? 'script';
     const tomb = makeTomb(id, clientIdRef.current, Math.max(Date.now(), (prev?.updatedAtMs ?? 0) + 1));
     persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: tomb } });
     void sync.pushRecord('scripts', tomb);
     const remaining = scripts.find((s) => s.id !== id);
     if (remaining) setActiveId(remaining.id);
+    if (prev?.data) {
+      showToast(`Deleted "${title}"`, () => {
+        const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
+        persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: restored } });
+        void sync.pushRecord('scripts', restored);
+        setActiveId(id);
+      });
+    }
+  };
+
+  const duplicateScript = () => {
+    const copy: ScriptDoc = {
+      ...activeScript,
+      id: uid('scr'),
+      title: `${activeScript.title} (Copy)`,
+      updatedAtMs: Date.now(),
+    };
+    upsertScript(copy);
+    setActiveId(copy.id);
+    showToast(`Duplicated "${activeScript.title}"`);
+  };
+
+  const discardClip = (id: string) => {
+    const clip = sessionClips.find((c) => c.id === id);
+    if (!clip) return;
+    try { URL.revokeObjectURL(clip.url); } catch { /* ignore */ }
+    setSessionClips((prev) => prev.filter((c) => c.id !== id));
+    if (previewClip?.id === id) setPreviewClip(null);
+    showToast(`Discarded clip "${clip.scriptTitle}"`);
   };
 
   const logRehearsal = useCallback((durationSec: number) => {
@@ -382,6 +435,13 @@ export function App() {
     const tomb = makeTomb(id, clientIdRef.current, Math.max(Date.now(), (prev?.updatedAtMs ?? 0) + 1));
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [id]: tomb } });
     void sync.pushRecord('sessions', tomb);
+    if (prev?.data) {
+      showToast('Removed log entry', () => {
+        const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
+        persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [id]: restored } });
+        void sync.pushRecord('sessions', restored);
+      });
+    }
   };
 
   const stopCamera = useCallback(() => {
@@ -799,11 +859,42 @@ export function App() {
       else if (e.key.toLowerCase() === 'r') restart();
       else if (e.key.toLowerCase() === 'm') setSettings((s) => ({ ...s, mirrorVideo: !s.mirrorVideo }));
       else if (e.key.toLowerCase() === 'f') setFullscreen((v) => !v);
-      else if (e.key === 'Escape' && fullscreen) setFullscreen(false);
+      else if (e.key === '?') { e.preventDefault(); setShowShortcuts((v) => !v); }
+      else if (e.key === 'Escape') {
+        if (showShortcuts) setShowShortcuts(false);
+        else if (fullscreen) setFullscreen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSlideIndex, fullscreen, jumpToSlide, restart, tab]);
+  }, [activeSlideIndex, fullscreen, jumpToSlide, restart, showShortcuts, tab]);
+
+  const handleTextScriptImport = async (file: File) => {
+    try {
+      const content = (await file.text()).trim();
+      if (!content) { setStatusMsg('That file is empty.'); return; }
+      const title = file.name.replace(/\.(txt|md|markdown)$/i, '').trim() || 'Imported Script';
+      const docData: ScriptDoc = { id: uid('scr'), title, folder: 'Presentations', targetSeconds: 180, content, updatedAtMs: Date.now() };
+      upsertScript(docData);
+      setActiveId(docData.id);
+      restart();
+      setStatusMsg(`Imported "${title}".`);
+    } catch {
+      setStatusMsg('Could not read that text file.');
+    }
+  };
+
+  const handleProgressBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    if (scrollerRef.current) {
+      const el = scrollerRef.current;
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      scrollAccumRef.current = frac * max;
+      el.scrollTo({ top: scrollAccumRef.current, behavior: 'smooth' });
+    }
+    setProgress(frac);
+  };
 
   const handlePptxImport = async (file: File) => {
     try {
@@ -929,6 +1020,9 @@ export function App() {
             {sync.user ? <Cloud size={14} /> : <CloudOff size={14} />}
             <span>{sync.status === 'synced' ? 'Synced' : sync.user ? 'Syncing' : 'Sync'}</span>
           </button>
+          <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+            <HelpCircle size={15} />
+          </button>
           <button type="button" className="icon-btn icon-btn-ghost" onClick={toggleTheme} aria-label="Toggle light or dark mode">
             {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
           </button>
@@ -966,6 +1060,9 @@ export function App() {
                 <button type="button" className="btn btn-sm btn-ghost" onClick={createNewScript}>
                   <Plus size={14} /> New
                 </button>
+                <span className="muted-tiny tnum" style={{ marginLeft: 4 }}>
+                  ~{formatClock(estSeconds)} · {slides.length} slide{slides.length === 1 ? '' : 's'}
+                </span>
               </div>
 
               <div className="row-gap">
@@ -1014,12 +1111,21 @@ export function App() {
                     className="script-scroller"
                     onScroll={handleNativeScroll}
                   >
-                    <div className="script-measure" style={{ color: textCol, fontSize: `${settings.fontSize}px` }}>
+                    <div className={`script-measure ${settings.fontFamily === 'serif' ? 'is-serif' : ''} space-${settings.lineSpacing}`} style={{ color: textCol, fontSize: `${settings.fontSize}px` }}>
                       {renderScriptBlocks('left')}
                     </div>
                   </div>
                   <div className="script-pane-fade-bottom" aria-hidden="true" />
-                  <div className="split-progress-bar" aria-hidden="true">
+                  <div
+                    className="split-progress-bar"
+                    role="slider"
+                    aria-label="Jump through script"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(progress * 100)}
+                    title="Click to jump"
+                    onClick={handleProgressBarClick}
+                  >
                     <div style={{ width: `${Math.round(progress * 100)}%` }} />
                   </div>
                 </div>
@@ -1147,7 +1253,7 @@ export function App() {
                   onScroll={handleNativeScroll}
                   style={{ width: `${Math.min(76, settings.overlayWidthPct)}%`, background: `rgba(10,10,9,${settings.overlayOpacity.toFixed(2)})` }}
                 >
-                  <div className="script-measure" style={{ color: textCol, fontSize: `${settings.fontSize}px` }}>
+                  <div className={`script-measure ${settings.fontFamily === 'serif' ? 'is-serif' : ''} space-${settings.lineSpacing}`} style={{ color: textCol, fontSize: `${settings.fontSize}px` }}>
                     {renderScriptBlocks('left')}
                   </div>
                 </div>
@@ -1217,11 +1323,24 @@ export function App() {
             {renderScriptPicker(
               <div className="row-gap">
                 <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                  <FileUp size={13} /> Import .txt / .md
+                  <input type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleTextScriptImport(f); e.target.value = ''; }} />
+                </label>
+                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
                   <FileUp size={13} /> Import .pptx
                   <input type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void handlePptxImport(f); e.target.value = ''; }} />
                 </label>
+                <button type="button" className="btn btn-sm" onClick={duplicateScript}>
+                  <Copy size={13} /> Duplicate
+                </button>
                 <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.md`, activeScript.content, 'text/markdown')}>
-                  <Download size={13} /> Export .md
+                  <Download size={13} /> .md
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.txt`, stripToPlainText(activeScript.content), 'text/plain')}>
+                  <Download size={13} /> .txt
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.srt`, exportScriptToSrt(activeScript.content, settings.wpm), 'application/x-subrip')}>
+                  <Download size={13} /> .srt
                 </button>
                 {scripts.length > 1 && (
                   <button type="button" className="icon-btn" onClick={() => deleteScript(activeScript.id)} aria-label="Delete script" title="Delete script">
@@ -1368,7 +1487,17 @@ export function App() {
                           mutateSlides(arr);
                         }} aria-label="Move slide later"><ArrowDown size={13} /></button>
                         {slides.length > 1 && (
-                          <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} onClick={() => mutateSlides(slides.filter((_, j) => j !== idx).map((s) => ({ title: s.title, rawText: s.rawText })))} aria-label="Delete slide">
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-ghost"
+                            style={{ width: 28, height: 28 }}
+                            onClick={() => {
+                              const prevSlides = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
+                              mutateSlides(prevSlides.filter((_, j) => j !== idx));
+                              showToast(`Removed slide ${idx + 1}`, () => mutateSlides(prevSlides));
+                            }}
+                            aria-label="Delete slide"
+                          >
                             <Trash2 size={13} />
                           </button>
                         )}
@@ -1417,8 +1546,11 @@ export function App() {
                         <div className="muted-tiny tnum">{c.createdAt} · {formatClock(c.durationSec)} · {formatBytes(c.sizeBytes)} · .{c.ext}{c.hasAudio ? '' : ' · video only'}</div>
                       </div>
                       <div className="row-gap">
-                        <button type="button" className="btn btn-sm" onClick={() => setPreviewClip(c)}>Play</button>
+                        <button type="button" className="btn btn-sm" onClick={() => { setPreviewRate(1); setPreviewClip(c); }}>Play</button>
                         <a href={c.url} download={`stage-take-${c.id}.${c.ext}`} className="btn btn-primary btn-sm"><Download size={13} /> Download</a>
+                        <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} onClick={() => discardClip(c.id)} aria-label="Discard clip" title="Discard clip from memory">
+                          <Trash2 size={13} />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1484,6 +1616,21 @@ export function App() {
                 <div className="segmented">
                   <button type="button" className={settings.textColor === 'white' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, textColor: 'white' }))}>White</button>
                   <button type="button" className={settings.textColor === 'gold' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, textColor: 'gold' }))}>Gold</button>
+                </div>
+              </div>
+              <div className="setting-row">
+                <span>Font style</span>
+                <div className="segmented">
+                  <button type="button" className={settings.fontFamily === 'sans' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, fontFamily: 'sans' }))}>Sans</button>
+                  <button type="button" className={settings.fontFamily === 'serif' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, fontFamily: 'serif' }))}>Serif</button>
+                </div>
+              </div>
+              <div className="setting-row">
+                <span>Line spacing</span>
+                <div className="segmented">
+                  <button type="button" className={settings.lineSpacing === 'cozy' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, lineSpacing: 'cozy' }))}>Cozy</button>
+                  <button type="button" className={settings.lineSpacing === 'normal' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, lineSpacing: 'normal' }))}>Normal</button>
+                  <button type="button" className={settings.lineSpacing === 'airy' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, lineSpacing: 'airy' }))}>Airy</button>
                 </div>
               </div>
               <div className="setting-row">
@@ -1591,14 +1738,53 @@ export function App() {
               </div>
               <button type="button" className="icon-btn" onClick={() => setPreviewClip(null)} aria-label="Close preview"><X size={15} /></button>
             </div>
-            <video src={previewClip.url} controls playsInline style={{ width: '100%', borderRadius: 12, background: '#000' }} />
+            <video ref={previewVideoRef} src={previewClip.url} controls playsInline style={{ width: '100%', borderRadius: 12, background: '#000' }} />
             <div className="row-between" style={{ marginTop: 12 }}>
-              <span className="muted-tiny">Saved in memory for this session — download to keep it.</span>
-              <a href={previewClip.url} download={`stage-take-${previewClip.id}.${previewClip.ext}`} className="btn btn-primary"><Download size={14} /> Download .{previewClip.ext}</a>
+              <div className="segmented" role="group" aria-label="Playback speed">
+                {[1, 1.25, 1.5, 2].map((rate) => (
+                  <button key={rate} type="button" className={previewRate === rate ? 'active' : ''} onClick={() => setPreviewRate(rate)}>{rate}×</button>
+                ))}
+              </div>
+              <div className="row-gap">
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => discardClip(previewClip.id)}>Discard</button>
+                <a href={previewClip.url} download={`stage-take-${previewClip.id}.${previewClip.ext}`} className="btn btn-primary btn-sm"><Download size={14} /> Download .{previewClip.ext}</a>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      {showShortcuts && (
+        <div className="modal-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="modal" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="row-between" style={{ marginBottom: 14 }}>
+              <h2 className="card-title" style={{ margin: 0 }}>Keyboard shortcuts</h2>
+              <button type="button" className="icon-btn" onClick={() => setShowShortcuts(false)} aria-label="Close shortcuts"><X size={15} /></button>
+            </div>
+            <div className="shortcut-grid">
+              <kbd>Space</kbd><span>Play / pause scrolling</span>
+              <kbd>↑ / ↓</kbd><span>Speed up / slow down (10 wpm)</span>
+              <kbd>← / →</kbd><span>Previous / next slide</span>
+              <kbd>R</kbd><span>Restart script and timer</span>
+              <kbd>M</kbd><span>Mirror camera preview</span>
+              <kbd>F</kbd><span>Toggle fullscreen</span>
+              <kbd>?</kbd><span>Show or hide shortcuts</span>
+              <kbd>Esc</kbd><span>Exit fullscreen or close dialog</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="toast-area" role="status">
+        {toast && (
+          <div className="toast" key={toast.id}>
+            <span>{toast.message}</span>
+            {toast.undo && (
+              <button type="button" onClick={() => { toast.undo!(); setToast(null); }}>Undo</button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
