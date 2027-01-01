@@ -54,4 +54,6 @@ export interface PrompterSettings {
   cameraHeightPct: number; // 35..85 height allocated to camera vs slide card in Split mode
   fontFamily: 'sans' | 'serif';
   lineSpacing: 'cozy' | 'normal' | 'airy';
+  autoPauseOnCue: boolean;
+  keepClipsLocal: boolean;
 }

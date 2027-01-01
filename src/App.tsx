@@ -13,6 +13,7 @@ import {
   Download,
   FileUp,
   FlipHorizontal2,
+  GripVertical,
   HelpCircle,
   Maximize2,
   Minimize2,
@@ -51,7 +52,11 @@ import type {
   ScriptDoc,
   ScriptFolder,
 } from './types';
-import { getOrCreateClientId, useStageSync, type VaultRecordEnvelope } from './vaultSync';
+import { mergeStageBackup, parseStageBackup, type ParsedStageBackup, type StageStore } from './data/backup';
+import { clearAllClipRecords, deleteClipRecord, loadClipRecords, saveClipRecord } from './data/clips';
+import type { StageCloud } from './data/cloud';
+import { hasSession } from './data/session';
+import { getOrCreateClientId, type VaultRecordEnvelope, type VaultSyncStatus } from './vaultSync';
 
 type StageTab = 'studio' | 'editor' | 'slides' | 'takes' | 'settings';
 
@@ -86,9 +91,9 @@ const DEFAULT_SETTINGS: PrompterSettings = {
   cameraHeightPct: 66,
   fontFamily: 'sans',
   lineSpacing: 'normal',
+  autoPauseOnCue: false,
+  keepClipsLocal: true,
 };
-
-type StageStore = Record<'scripts' | 'sessions' | 'meta', Record<string, VaultRecordEnvelope<Record<string, unknown>>>>;
 
 interface SessionClip {
   id: string;
@@ -99,6 +104,7 @@ interface SessionClip {
   sizeBytes: number;
   hasAudio: boolean;
   createdAt: string;
+  savedLocally?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -257,6 +263,14 @@ export function App() {
   const [previewClip, setPreviewClip] = useState<SessionClip | null>(null);
   const [previewRate, setPreviewRate] = useState(1);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [restoreBackup, setRestoreBackup] = useState<ParsedStageBackup | null>(null);
+  const [restoreMode, setRestoreMode] = useState<'add' | 'replace'>('add');
+  const [heldSlideIdx, setHeldSlideIdx] = useState<number | null>(null);
+  const [overSlideIdx, setOverSlideIdx] = useState<number | null>(null);
+  const [syncState, setSyncState] = useState<{ status: VaultSyncStatus; signedIn: boolean; message?: string }>({ status: 'signed-out', signedIn: false });
+  const cloudRef = useRef<StageCloud | null>(null);
+  const loadingCloudRef = useRef(false);
+  const lastPausedCueRef = useRef<number>(-1);
   const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
   const [draggingSplit, setDraggingSplit] = useState<'col' | 'row' | null>(null);
 
@@ -348,14 +362,69 @@ export function App() {
     for (const r of incoming) nextCol[r.id] = r;
     persistStore({ ...cur, [key]: nextCol });
   }, [persistStore]);
-  const sync = useStageSync(getLocalMap, applyRemote);
+
+  const loadCloud = useCallback(async (): Promise<StageCloud | null> => {
+    if (cloudRef.current) return cloudRef.current;
+    if (loadingCloudRef.current) return null;
+    loadingCloudRef.current = true;
+    try {
+      const { connectStageCloud } = await import('./data/cloud');
+      const connected = connectStageCloud({
+        getLocalMap,
+        applyRemoteRecords: applyRemote,
+        reportStatus: setSyncState,
+      });
+      cloudRef.current = connected;
+      return connected;
+    } catch {
+      loadingCloudRef.current = false;
+      setSyncState({ status: 'offline', signedIn: hasSession(), message: 'Could not load sync module.' });
+      return null;
+    }
+  }, [applyRemote, getLocalMap]);
+
+  useEffect(() => {
+    if (hasSession()) void loadCloud();
+    return () => {
+      cloudRef.current?.dispose();
+      cloudRef.current = null;
+    };
+  }, [loadCloud]);
+
+  // Restore saved video clips from IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    void loadClipRecords().then((rows) => {
+      if (!active || rows.length === 0) return;
+      const loaded: SessionClip[] = rows.map((row) => ({
+        id: row.id,
+        scriptTitle: row.scriptTitle,
+        url: URL.createObjectURL(row.blob),
+        ext: row.ext,
+        durationSec: row.durationSec,
+        sizeBytes: row.sizeBytes,
+        hasAudio: row.hasAudio,
+        createdAt: row.createdAt,
+        savedLocally: true,
+      }));
+      setSessionClips((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        return [...prev, ...loaded.filter((c) => !seen.has(c.id))];
+      });
+    });
+    return () => { active = false; };
+  }, []);
+
+  const pushSync = useCallback((storeName: string, env: VaultRecordEnvelope<Record<string, unknown>>) => {
+    if (cloudRef.current) void cloudRef.current.pushRecord(storeName, env);
+  }, []);
 
   const upsertScript = useCallback((docData: ScriptDoc) => {
     const stamped = { ...docData, updatedAtMs: Date.now() };
     const env = makeEnv(stamped.id, clientIdRef.current, stamped, stamped.updatedAtMs);
     persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [stamped.id]: env } });
-    void sync.pushRecord('scripts', env);
-  }, [persistStore, sync]);
+    pushSync('scripts', env);
+  }, [persistStore, pushSync]);
 
   const createNewScript = () => {
     const created: ScriptDoc = {
@@ -378,14 +447,14 @@ export function App() {
     const title = (prev?.data as unknown as ScriptDoc | undefined)?.title ?? 'script';
     const tomb = makeTomb(id, clientIdRef.current, Math.max(Date.now(), (prev?.updatedAtMs ?? 0) + 1));
     persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: tomb } });
-    void sync.pushRecord('scripts', tomb);
+    pushSync('scripts', tomb);
     const remaining = scripts.find((s) => s.id !== id);
     if (remaining) setActiveId(remaining.id);
     if (prev?.data) {
       showToast(`Deleted "${title}"`, () => {
         const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
         persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: restored } });
-        void sync.pushRecord('scripts', restored);
+        pushSync('scripts', restored);
         setActiveId(id);
       });
     }
@@ -407,6 +476,7 @@ export function App() {
     const clip = sessionClips.find((c) => c.id === id);
     if (!clip) return;
     try { URL.revokeObjectURL(clip.url); } catch { /* ignore */ }
+    void deleteClipRecord(id);
     setSessionClips((prev) => prev.filter((c) => c.id !== id));
     if (previewClip?.id === id) setPreviewClip(null);
     showToast(`Discarded clip "${clip.scriptTitle}"`);
@@ -421,25 +491,25 @@ export function App() {
     };
     const env = makeEnv(rec.id, clientIdRef.current, rec);
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [rec.id]: env } });
-    void sync.pushRecord('sessions', env);
-  }, [activeScript, persistStore, settings.mode, settings.wpm, sync]);
+    pushSync('sessions', env);
+  }, [activeScript, persistStore, settings.mode, settings.wpm, pushSync]);
 
   const updateSession = (rec: RehearsalSession) => {
     const env = makeEnv(rec.id, clientIdRef.current, rec);
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [rec.id]: env } });
-    void sync.pushRecord('sessions', env);
+    pushSync('sessions', env);
   };
 
   const deleteSession = (id: string) => {
     const prev = storeRef.current.sessions[id];
     const tomb = makeTomb(id, clientIdRef.current, Math.max(Date.now(), (prev?.updatedAtMs ?? 0) + 1));
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [id]: tomb } });
-    void sync.pushRecord('sessions', tomb);
+    pushSync('sessions', tomb);
     if (prev?.data) {
       showToast('Removed log entry', () => {
         const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
         persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [id]: restored } });
-        void sync.pushRecord('sessions', restored);
+        pushSync('sessions', restored);
       });
     }
   };
@@ -562,22 +632,39 @@ export function App() {
         const max = Math.max(1, (crawlTrackRef.current?.scrollHeight ?? 900) - 120);
         crawlScrollRef.current = Math.min(max, crawlScrollRef.current + pxPerSec * dt);
         setCrawlScrollPx(crawlScrollRef.current);
-        setProgress(Math.min(1, Math.max(0, crawlScrollRef.current / max)));
+        const pct = Math.min(1, Math.max(0, crawlScrollRef.current / max));
+        setProgress(pct);
+        if (crawlScrollRef.current >= max && max > 40) { setPlaying(false); return; }
       } else if (settings.mode === 'captions') {
         const est = Math.max(1, estimateReadSeconds(totalWords, settings.wpm));
-        setProgress(Math.min(1, elapsedRef.current / est));
+        const pct = Math.min(1, elapsedRef.current / est);
+        setProgress(pct);
+        if (pct >= 1) { setPlaying(false); return; }
       } else if (scrollerRef.current) {
         const el = scrollerRef.current;
         const max = Math.max(1, el.scrollHeight - el.clientHeight);
         scrollAccumRef.current = Math.min(max, scrollAccumRef.current + pxPerSec * dt);
         el.scrollTop = scrollAccumRef.current;
-        setProgress(Math.min(1, Math.max(0, scrollAccumRef.current / max)));
+        const pct = Math.min(1, Math.max(0, scrollAccumRef.current / max));
+        setProgress(pct);
+        if (scrollAccumRef.current >= max && max > 40) { setPlaying(false); return; }
       }
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
   }, [playing, settings.wpm, settings.fontSize, settings.mode, totalWords]);
+
+  // Auto-pause once per [PAUSE] cue when enabled
+  useEffect(() => {
+    if (!playing || !settings.autoPauseOnCue) return;
+    const line = captionLines[activeCaptionIdx];
+    if (line && /\[PAUSE\]/i.test(line.text) && lastPausedCueRef.current !== activeCaptionIdx) {
+      lastPausedCueRef.current = activeCaptionIdx;
+      setPlaying(false);
+      showToast('Paused at [PAUSE] cue — press Space to continue.');
+    }
+  }, [activeCaptionIdx, captionLines, playing, settings.autoPauseOnCue, showToast]);
 
   useEffect(() => {
     if (activeScript.targetSeconds > 0 && elapsedSec >= activeScript.targetSeconds && !chimePlayedRef.current) {
@@ -594,6 +681,7 @@ export function App() {
     crawlScrollRef.current = 0;
     setCrawlScrollPx(0);
     scrollAccumRef.current = 0;
+    lastPausedCueRef.current = -1;
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
     chimePlayedRef.current = false;
   }, []);
@@ -751,18 +839,39 @@ export function App() {
         setStatusMsg('Recording was empty — try letting it run for at least 1 second and check camera permissions.');
         return;
       }
+      const clipId = uid('clip');
+      const createdAt = new Date().toLocaleTimeString();
       const clip: SessionClip = {
-        id: uid('clip'),
+        id: clipId,
         scriptTitle: activeScript.title,
         url: URL.createObjectURL(blob),
         ext: actualExt,
         durationSec: dur,
         sizeBytes: blob.size,
         hasAudio,
-        createdAt: new Date().toLocaleTimeString(),
+        createdAt,
+        savedLocally: false,
       };
       setSessionClips((prev) => [clip, ...prev]);
       setPreviewClip(clip);
+      if (settings.keepClipsLocal) {
+        void saveClipRecord({
+          id: clipId,
+          scriptTitle: activeScript.title,
+          blob,
+          ext: actualExt,
+          durationSec: dur,
+          sizeBytes: blob.size,
+          hasAudio,
+          createdAt,
+          savedAtMs: Date.now(),
+        }).then((saved) => {
+          if (saved) {
+            setSessionClips((prev) => prev.map((item) => (item.id === clipId ? { ...item, savedLocally: true } : item)));
+            setPreviewClip((cur) => (cur?.id === clipId ? { ...cur, savedLocally: true } : cur));
+          }
+        });
+      }
       setStatusMsg(`Saved take (${formatClock(dur)} · ${formatBytes(blob.size)}) — watch or download now.`);
       logRehearsal(dur);
     };
@@ -859,6 +968,8 @@ export function App() {
       else if (e.key.toLowerCase() === 'r') restart();
       else if (e.key.toLowerCase() === 'm') setSettings((s) => ({ ...s, mirrorVideo: !s.mirrorVideo }));
       else if (e.key.toLowerCase() === 'f') setFullscreen((v) => !v);
+      else if (e.key === '[') setSettings((s) => ({ ...s, fontSize: Math.max(20, s.fontSize - 2) }));
+      else if (e.key === ']') setSettings((s) => ({ ...s, fontSize: Math.min(46, s.fontSize + 2) }));
       else if (e.key === '?') { e.preventDefault(); setShowShortcuts((v) => !v); }
       else if (e.key === 'Escape') {
         if (showShortcuts) setShowShortcuts(false);
@@ -1013,12 +1124,18 @@ export function App() {
           <button
             type="button"
             className="sync-badge"
-            onClick={() => (sync.user ? void sync.signOut() : void sync.signIn())}
-            title={sync.user ? 'Signed in to owner vault (scripts & logs sync)' : 'Sign in to sync scripts across devices'}
+            onClick={() => {
+              void loadCloud().then((c) => {
+                if (!c) return;
+                if (syncState.signedIn) void c.signOut();
+                else void c.signIn();
+              });
+            }}
+            title={syncState.message ?? (syncState.signedIn ? 'Signed in to owner vault (scripts & logs sync)' : 'Sign in to sync scripts across devices')}
           >
-            <span className={`sync-dot ${sync.status}`} />
-            {sync.user ? <Cloud size={14} /> : <CloudOff size={14} />}
-            <span>{sync.status === 'synced' ? 'Synced' : sync.user ? 'Syncing' : 'Sync'}</span>
+            <span className={`sync-dot ${syncState.status}`} />
+            {syncState.signedIn ? <Cloud size={14} /> : <CloudOff size={14} />}
+            <span>{syncState.status === 'synced' ? 'Synced' : syncState.signedIn ? 'Syncing' : 'Sync'}</span>
           </button>
           <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
             <HelpCircle size={15} />
@@ -1472,9 +1589,31 @@ export function App() {
               {slides.map((sl, idx) => {
                 const img = slideImages[`${activeScript.id}:${sl.index}`];
                 return (
-                  <div key={idx} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div
+                    key={idx}
+                    draggable
+                    onDragStart={() => setHeldSlideIdx(idx)}
+                    onDragOver={(e) => { if (heldSlideIdx !== null) { e.preventDefault(); setOverSlideIdx(idx); } }}
+                    onDragEnd={() => { setHeldSlideIdx(null); setOverSlideIdx(null); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (heldSlideIdx !== null && heldSlideIdx !== idx) {
+                        const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
+                        const [moved] = arr.splice(heldSlideIdx, 1);
+                        arr.splice(idx, 0, moved);
+                        mutateSlides(arr);
+                      }
+                      setHeldSlideIdx(null);
+                      setOverSlideIdx(null);
+                    }}
+                    className={`card slide-card-drag ${heldSlideIdx === idx ? 'is-held' : ''} ${overSlideIdx === idx && heldSlideIdx !== idx ? 'is-over' : ''}`}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                  >
                     <div className="row-between">
-                      <span className="chip tnum">Slide {idx + 1} · ~{estimateReadSeconds(sl.spokenWordCount, settings.wpm)}s</span>
+                      <span className="row-gap" style={{ gap: 6 }}>
+                        <span className="drag-grip" title="Drag to reorder"><GripVertical size={14} /></span>
+                        <span className="chip tnum">Slide {idx + 1} · ~{estimateReadSeconds(sl.spokenWordCount, settings.wpm)}s</span>
+                      </span>
                       <div className="row-gap" style={{ gap: 4 }}>
                         <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} disabled={idx === 0} onClick={() => {
                           const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
@@ -1536,14 +1675,16 @@ export function App() {
 
             {sessionClips.length > 0 && (
               <div className="card">
-                <h2 className="card-title">Recorded videos (this session)</h2>
-                <p className="muted-tiny" style={{ marginTop: 0 }}>Videos stay on your device — download any take you want to keep before closing the tab.</p>
+                <h2 className="card-title">Saved videos</h2>
+                <p className="muted-tiny" style={{ marginTop: 0 }}>
+                  Videos stay on this device{settings.keepClipsLocal ? ' (kept across refreshes in browser storage)' : ' for this session only'}. Nothing uploads.
+                </p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {sessionClips.map((c) => (
                     <div key={c.id} className="banner">
                       <div>
                         <strong>{c.scriptTitle}</strong>
-                        <div className="muted-tiny tnum">{c.createdAt} · {formatClock(c.durationSec)} · {formatBytes(c.sizeBytes)} · .{c.ext}{c.hasAudio ? '' : ' · video only'}</div>
+                        <div className="muted-tiny tnum">{c.createdAt} · {formatClock(c.durationSec)} · {formatBytes(c.sizeBytes)} · .{c.ext}{c.hasAudio ? '' : ' · video only'}{c.savedLocally ? ' · saved here' : ''}</div>
                       </div>
                       <div className="row-gap">
                         <button type="button" className="btn btn-sm" onClick={() => { setPreviewRate(1); setPreviewClip(c); }}>Play</button>
@@ -1678,6 +1819,14 @@ export function App() {
                 <span>Burn captions into saved video</span>
                 <input type="checkbox" checked={settings.burnCaptions} onChange={(e) => setSettings((s) => ({ ...s, burnCaptions: e.target.checked }))} />
               </div>
+              <div className="setting-row">
+                <span>Auto-pause at [PAUSE] cues</span>
+                <input type="checkbox" checked={settings.autoPauseOnCue} onChange={(e) => setSettings((s) => ({ ...s, autoPauseOnCue: e.target.checked }))} />
+              </div>
+              <div className="setting-row">
+                <span>Keep recorded clips across refreshes</span>
+                <input type="checkbox" checked={settings.keepClipsLocal} onChange={(e) => setSettings((s) => ({ ...s, keepClipsLocal: e.target.checked }))} />
+              </div>
               {videoDevices.length > 0 && (
                 <div className="setting-row">
                   <span>Camera</span>
@@ -1705,10 +1854,45 @@ export function App() {
                 <button type="button" className="btn btn-sm" onClick={() => downloadText('stage-backup.json', JSON.stringify(store, null, 2), 'application/json')}>
                   <Download size={13} /> Export backup
                 </button>
+                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                  <FileUp size={13} /> Restore backup
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    hidden
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        setRestoreMode('add');
+                        setRestoreBackup(parseStageBackup(await f.text()));
+                      } catch (err) {
+                        setStatusMsg(err instanceof Error ? err.message : 'Could not read that backup.');
+                      }
+                    }}
+                  />
+                </label>
+                {sessionClips.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ border: '1px solid var(--rule)' }}
+                    onClick={() => {
+                      sessionClips.forEach((c) => { try { URL.revokeObjectURL(c.url); } catch { /* ignore */ } });
+                      setSessionClips([]);
+                      setPreviewClip(null);
+                      void clearAllClipRecords();
+                      showToast('Cleared all saved video clips.');
+                    }}
+                  >
+                    Clear clips
+                  </button>
+                )}
                 <a href="/stage/documentation/" className="btn btn-sm">Documentation</a>
               </div>
               <p className="muted-tiny" style={{ marginBottom: 10 }}>
-                <strong>Space</strong> play/pause · <strong>↑/↓</strong> speed · <strong>←/→</strong> slide · <strong>R</strong> restart · <strong>M</strong> mirror · <strong>F</strong> fullscreen
+                <strong>Space</strong> play/pause · <strong>↑/↓</strong> speed · <strong>[ / ]</strong> text size · <strong>←/→</strong> slide · <strong>R</strong> restart · <strong>M</strong> mirror · <strong>F</strong> fullscreen · <strong>?</strong> shortcuts
               </p>
               <div className="row-gap">
                 {codecSupport.map((c) => (
@@ -1764,12 +1948,49 @@ export function App() {
             <div className="shortcut-grid">
               <kbd>Space</kbd><span>Play / pause scrolling</span>
               <kbd>↑ / ↓</kbd><span>Speed up / slow down (10 wpm)</span>
+              <kbd>[ / ]</kbd><span>Smaller / larger text (2 px)</span>
               <kbd>← / →</kbd><span>Previous / next slide</span>
               <kbd>R</kbd><span>Restart script and timer</span>
               <kbd>M</kbd><span>Mirror camera preview</span>
               <kbd>F</kbd><span>Toggle fullscreen</span>
               <kbd>?</kbd><span>Show or hide shortcuts</span>
               <kbd>Esc</kbd><span>Exit fullscreen or close dialog</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {restoreBackup && (
+        <div className="modal-backdrop" onClick={() => setRestoreBackup(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <h2 className="card-title" style={{ margin: 0 }}>Restore Stage backup</h2>
+              <button type="button" className="icon-btn" onClick={() => setRestoreBackup(null)} aria-label="Close"><X size={15} /></button>
+            </div>
+            <p className="muted-tiny" style={{ marginTop: 0 }}>
+              Found {restoreBackup.scripts} script{restoreBackup.scripts === 1 ? '' : 's'} and {restoreBackup.sessions} practice log{restoreBackup.sessions === 1 ? '' : 's'}
+              {restoreBackup.skipped > 0 ? ` (${restoreBackup.skipped} unreadable item${restoreBackup.skipped === 1 ? '' : 's'} skipped)` : ''}.
+            </p>
+            <div className="segmented" style={{ marginBottom: 14 }}>
+              <button type="button" className={restoreMode === 'add' ? 'active' : ''} onClick={() => setRestoreMode('add')}>Add missing &amp; newer</button>
+              <button type="button" className={restoreMode === 'replace' ? 'active' : ''} onClick={() => setRestoreMode('replace')}>Replace everything</button>
+            </div>
+            <div className="row-between">
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRestoreBackup(null)}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  const next = mergeStageBackup(storeRef.current, restoreBackup.store, restoreMode);
+                  persistStore(next);
+                  const first = Object.values(next.scripts).find((env) => !env.deleted && env.data);
+                  if (first) setActiveId(first.id);
+                  setRestoreBackup(null);
+                  showToast(restoreMode === 'replace' ? 'Replaced scripts and logs from backup.' : 'Restored backup entries.');
+                }}
+              >
+                Restore
+              </button>
             </div>
           </div>
         </div>

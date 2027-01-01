@@ -630,6 +630,11 @@ td.right, th.right { text-align: right; }
 
 .slide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
 .slide-card-img { width: 100%; max-height: 160px; object-fit: cover; border-radius: 10px; display: block; border: 1px solid var(--rule); }
+.slide-card-drag { transition: border-color 140ms ease, opacity 140ms ease; }
+.slide-card-drag.is-over { border-color: var(--crimson); }
+.slide-card-drag.is-held { opacity: 0.5; }
+.drag-grip { cursor: grab; color: var(--muted); display: inline-flex; align-items: center; }
+.drag-grip:active { cursor: grabbing; }
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 150;

@@ -145,8 +145,8 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
           <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Minimal full-width stage with script switcher, live pacing readout, clickable progress bar, switchable camera side (<code>Left</code> / <code>Right</code>), draggable pane &amp; camera-height resizers (double-click to reset), one-click recording with live <code>REC</code> timer, and shortcut sheet (<code>?</code>).</td></tr>
           <tr><td><span class="tag a">Script</span></td><td><code>#editor</code></td><td>Distraction-free editor with quick cues (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), <code>.txt</code>/<code>.md</code>/<code>.pptx</code> import, duplicate script, Undo on delete, collapsible Find &amp; Replace, read-time estimates, and <code>.md</code> / plain <code>.txt</code> / timed <code>.srt</code> caption export.</td></tr>
           <tr><td><span class="tag a">Slides</span></td><td><code>#slides</code></td><td>Visual slide card manager: batch-upload slide images, import PowerPoint (<code>.pptx</code>) text &amp; speaker notes, reorder slides, add/delete cards, and assign per-slide target durations with budget totals.</td></tr>
-          <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Rehearsal log with practice totals, WPM/duration chart, inline take notes, CSV/JSON export, and session-only video take switcher so you can replay and download your best clip.</td></tr>
-          <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Default layout, speed, font, Star Wars tilt, countdown, camera/mic selector, live browser codec capability check (VP9/VP8/MP4), keyboard shortcuts, and owner-vault sync diagnostics.</td></tr>
+          <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Practice totals, filterable log with inline notes, CSV export, and locally saved recorded clips (kept in browser IndexedDB when enabled, <code>1×–2×</code> playback, discard or download — never uploaded).</td></tr>
+          <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Font style (<code>Sans</code>/<code>Serif</code>), line spacing, camera side/split, tilt, countdown, auto-pause on <code>[PAUSE]</code>, local clip retention toggle, camera/mic selector, JSON backup export &amp; restore, codec check, and lazy-loaded owner-vault sync.</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -158,7 +158,9 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
         <tbody>
           <tr><td><code>Space</code></td><td>Play / Pause auto-scroll</td></tr>
           <tr><td><code>↑</code> / <code>↓</code></td><td>Increase / decrease reading speed by 10 WPM</td></tr>
+          <tr><td><code>[</code> / <code>]</code></td><td>Decrease / increase script text size by 2 px</td></tr>
           <tr><td><code>←</code> / <code>→</code></td><td>Jump to previous / next slide</td></tr>
+          <tr><td><code>?</code></td><td>Open or close the keyboard shortcut sheet</td></tr>
           <tr><td><code>R</code></td><td>Restart script and timer</td></tr>
           <tr><td><code>M</code></td><td>Mirror / unmirror camera preview</td></tr>
           <tr><td><code>F</code> / <code>Esc</code></td><td>Enter / exit fullscreen studio</td></tr>
@@ -181,7 +183,7 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
     <section id="faq">
       <h2>Limits and FAQ</h2>
       <details class="faq"><summary>Can I rehearse without a camera or microphone?</summary><p>Yes. Click Play right away in Split Call or any other mode — the camera panel falls back gracefully until you grant permission.</p></details>
-      <details class="faq"><summary>Are recorded videos saved if I refresh the tab?</summary><p>No — recorded blobs stay strictly in memory to keep hosting free and private. Always click Download inside the Takes tab before closing Stage.</p></details>
+      <details class="faq"><summary>Are recorded videos saved if I refresh the tab?</summary><p>Yes, when <b>Keep recorded clips across refreshes</b> is on in Settings, videos are saved locally in browser <code>IndexedDB</code> (never uploaded). You can discard individual clips or clear them all anytime, and downloading keeps a permanent copy.</p></details>
       <details class="faq"><summary>Why does Burned-In export look simpler than Star Wars Crawl?</summary><p>Canvas compositing burns clean, high-contrast bottom captions onto the recorded video for maximum readability and reliable 30 fps encoding.</p></details>
     </section>
 

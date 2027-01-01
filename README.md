@@ -17,7 +17,8 @@ Five hash-routed tabs (`#studio`, `#editor`, `#slides`, `#takes`, `#settings`) p
   4. **Overlay** — centered scrolling pane over the video feed.
 - **Editor & readability:** Cue quick-insert buttons, Find & Replace, speaking readability panel (120/145/165 WPM estimates + >28-word sentence warnings), and Markdown export.
 - **Clean script tools & exports:** Import `.txt`, `.md`, or `.pptx` speaker notes, duplicate scripts, undo deletes via toast, choose `Sans` or `Serif` and line spacing, and export `.md`, clean plain `.txt`, or timed `.srt` subtitles.
-- **Clip review & shortcuts:** Click the progress bar to jump anywhere in Split mode, review recorded clips at `1×–2×` speed, discard clips individually to free memory, and press `?` in Studio for shortcuts.
+- **Clip review, persistence & shortcuts:** Click the progress bar to jump anywhere in Split mode, review recorded clips at `1×–2×` speed, keep clips across refreshes locally in `IndexedDB` (never uploaded), discard or clear clips anytime, restore scripts/logs from JSON backups, optionally auto-pause on `[PAUSE]` cues, drag slides to reorder, and press `?` in Studio for shortcuts (`[`/`]` resize text).
+- **Fast local-first loading:** Firebase sync code is lazy-loaded only when signed in or when clicking Sync.
 - **Takes & history library:** Rehearsal KPIs, filter by script, inline notes, delete, CSV export, and multi-clip in-session video playback (clips stay local).
 - **3MT & interview pacing:** Free, 1:30 STAR, 3:00 3MT (with amber/red warnings and end chime), 5:00, and 10:00 timers with one-click target WPM matching.
 - **Optional owner-vault sync:** Scripts and rehearsal logs work offline and optionally sync under `stage_users/{vaultId}`. Video files never sync.
