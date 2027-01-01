@@ -157,7 +157,7 @@ button { cursor: pointer; }
 .stage-viewport {
   position: relative;
   width: 100%;
-  height: calc(100vh - 198px);
+  height: calc(100dvh - 198px);
   min-height: 460px;
   max-height: 760px;
   border-radius: 18px;
@@ -251,9 +251,21 @@ button { cursor: pointer; }
 }
 .stage-viewport.fullscreen {
   position: fixed; inset: 0; z-index: 120;
-  height: 100vh; max-height: 100vh; min-height: 100vh;
+  height: 100dvh; max-height: 100dvh; min-height: 100dvh;
   border-radius: 0; border: 0; padding: 14px; background: #0b0b0a;
 }
+.fs-controls {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  z-index: 130; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+  padding: 8px 12px; border-radius: 999px;
+  background: rgba(16, 16, 14, 0.88); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14); color: #f2f0ea;
+  transition: opacity 260ms ease;
+}
+.fs-controls.is-idle { opacity: 0.12; }
+.fs-controls:hover, .fs-controls:focus-within { opacity: 1; }
+.fs-controls .btn-ghost { color: #e2dfd7; }
+.fs-controls .icon-btn-ghost { color: #e2dfd7; }
 
 /* Split script pane — spacious, calm, native scroll */
 .split-script-pane {
@@ -291,7 +303,7 @@ button { cursor: pointer; }
   padding: 4px 10px; border-radius: 999px;
   background: rgba(16, 16, 14, 0.8);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-soft);
+  color: #f2f0ea;
 }
 .pace-pill.good { color: #6ee7b7; border-color: rgba(52, 178, 126, 0.35); }
 .pace-pill.off { color: #fcd34d; border-color: rgba(224, 166, 75, 0.35); }
@@ -485,6 +497,7 @@ button { cursor: pointer; }
 }
 @media (max-width: 860px) {
   .stage-viewport.mode-split .split-slide-panel { display: none; }
+  .stage-viewport.mode-split .camera-box { flex: 1 1 auto !important; }
 }
 
 .countdown-overlay {
@@ -635,6 +648,21 @@ td.right, th.right { text-align: right; }
 .slide-card-drag.is-held { opacity: 0.5; }
 .drag-grip { cursor: grab; color: var(--muted); display: inline-flex; align-items: center; }
 .drag-grip:active { cursor: grabbing; }
+.slide-img-wrap { position: relative; }
+.slide-img-remove {
+  position: absolute; top: 6px; right: 6px;
+  width: 26px; height: 26px; border-radius: 999px; border: 0;
+  background: rgba(12, 12, 10, 0.78); color: #f2f0ea;
+  display: grid; place-items: center;
+}
+.flag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.flag-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 0.76rem; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--rule-strong); background: var(--bg-subtle); color: var(--text);
+}
+.flag-chip:hover { border-color: var(--crimson); color: var(--crimson); }
+.slide-budget-input { width: 72px; padding: 4px 8px; font-size: 0.8rem; }
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 150;

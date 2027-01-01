@@ -7,12 +7,18 @@ export type ScriptFolder =
   | 'Interview STAR'
   | 'Quick Scripts';
 
+export interface ClipFlag {
+  sec: number;
+  slideTitle: string;
+}
+
 export interface ScriptDoc {
   id: string;
   title: string;
   folder: ScriptFolder;
   targetSeconds: number; // 0 = free pacing, 180 = 3MT
   content: string; // markdown split by ## Slide or ---
+  slideTargets?: Record<string, number>; // optional per-slide target seconds by slide index
   updatedAtMs: number;
 }
 
@@ -26,6 +32,7 @@ export interface RehearsalSession {
   wpm: number;
   mode: PrompterMode;
   note: string;
+  flags?: ClipFlag[];
 }
 
 export interface SlideSegment {
@@ -40,8 +47,8 @@ export interface PrompterSettings {
   mode: PrompterMode;
   wpm: number; // reading pace
   fontSize: number; // px
-  crawlTiltDeg: number; // 18..42 for Star Wars perspective
-  overlayOpacity: number; // 0.25..0.95
+  crawlTiltDeg: number; // 14..42 for Star Wars perspective
+  overlayOpacity: number; // 0.2..0.95
   overlayWidthPct: number; // 55..100
   mirrorVideo: boolean;
   showGuides: boolean;
@@ -55,5 +62,6 @@ export interface PrompterSettings {
   fontFamily: 'sans' | 'serif';
   lineSpacing: 'cozy' | 'normal' | 'airy';
   autoPauseOnCue: boolean;
+  pauseOnSilence: boolean;
   keepClipsLocal: boolean;
 }

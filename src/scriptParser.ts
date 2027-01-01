@@ -1,17 +1,31 @@
 import JSZip from 'jszip';
 import type { ScriptDoc, SlideSegment } from './types';
 
-export const CUE_TAG_PATTERN = /\[(?:PAUSE|SMILE|ADVANCE|SLOW|BREATHE|LOOK UP|CLICK|EMPHASIZE|[^\]]{1,24})\]/gi;
+// Match only recognized stage cue tags so citations like [1], [Smith 2024], or [n = 42] stay intact.
+export const CUE_TAG_PATTERN = /\[(?:PAUSE(?:\s+\d+\s*s?)?|SMILE|ADVANCE|NEXT(?:\s+SLIDE)?|SLOW(?:\s+DOWN)?|FAST|BREATHE|LOOK\s+UP|CLICK|EMPHASIZE|BEAT|NOD|STOP|WAIT)\]/gi;
+
+export function stripMarkdownInline(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/|#)[^)]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/_([^_\n]+)_/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1');
+}
 
 export function countSpokenWords(text: string): number {
-  const cleaned = text.replace(CUE_TAG_PATTERN, ' ').replace(/[#*_`>~]/g, ' ').trim();
+  const cleaned = stripMarkdownInline(text)
+    .replace(CUE_TAG_PATTERN, ' ')
+    .replace(/[#*_`>~]/g, ' ')
+    .trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).filter((token) => /[A-Za-z0-9]/.test(token)).length;
 }
 
 export function splitScriptIntoSlides(markdown: string): SlideSegment[] {
-  const normalized = markdown.replace(/\r\n/g, '\n').trim();
-  if (!normalized) {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  if (!normalized.trim()) {
     return [{ index: 0, title: 'Slide 1', rawText: '', lines: [], spokenWordCount: 0 }];
   }
 
@@ -20,10 +34,19 @@ export function splitScriptIntoSlides(markdown: string): SlideSegment[] {
   let currentTitle = 'Slide 1';
   let buffer: string[] = [];
   let slideNum = 1;
+  let startedHeading = false;
 
-  const flush = () => {
-    const body = buffer.join('\n').trim();
-    if (body || rawBlocks.length === 0) {
+  const stripOuterBlankLines = (items: string[]) => {
+    let start = 0;
+    let end = items.length;
+    while (start < end && items[start].trim() === '') start += 1;
+    while (end > start && items[end - 1].trim() === '') end -= 1;
+    return items.slice(start, end).join('\n');
+  };
+
+  const flush = (force = false) => {
+    const body = stripOuterBlankLines(buffer);
+    if (force || startedHeading || body.trim() || rawBlocks.length === 0) {
       rawBlocks.push({ title: currentTitle, body });
     }
     buffer = [];
@@ -32,25 +55,29 @@ export function splitScriptIntoSlides(markdown: string): SlideSegment[] {
   for (const line of lines) {
     const trimmed = line.trim();
     if (/^---+$/.test(trimmed)) {
-      if (buffer.some((b) => b.trim())) {
-        flush();
-        slideNum += 1;
-        currentTitle = `Slide ${slideNum}`;
-      }
+      flush(startedHeading || buffer.some((b) => b.trim()));
+      slideNum += 1;
+      currentTitle = `Slide ${slideNum}`;
+      startedHeading = false;
       continue;
     }
-    const heading = trimmed.match(/^#{1,3}\s+(.+)$/);
-    if (heading) {
-      if (buffer.some((b) => b.trim())) {
-        flush();
+    const heading = trimmed.match(/^#{1,3}\s*(.*)$/);
+    if (heading && /^#{1,3}(\s|$)/.test(trimmed)) {
+      if (startedHeading || buffer.some((b) => b.trim())) {
+        flush(true);
         slideNum += 1;
       }
-      currentTitle = heading[1].trim();
+      currentTitle = heading[1].trim() || `Slide ${slideNum}`;
+      startedHeading = true;
       continue;
     }
     buffer.push(line);
   }
-  flush();
+  flush(startedHeading);
+
+  if (rawBlocks.length === 0) {
+    return [{ index: 0, title: 'Slide 1', rawText: '', lines: [], spokenWordCount: 0 }];
+  }
 
   return rawBlocks.map((block, index) => {
     const scriptLines = block.body
@@ -67,13 +94,27 @@ export function splitScriptIntoSlides(markdown: string): SlideSegment[] {
   });
 }
 
+const ABBREVIATIONS = /\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Fig|Eq|Ref|vs|etc|e\.g|i\.e|U\.S|U\.K|No|Vol|Ch)\./gi;
+
+export function splitSentences(text: string): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const placeholder = '\u0000';
+  const protectedText = clean
+    .replace(ABBREVIATIONS, (match) => match.replace(/\./g, placeholder))
+    .replace(/(\d)\.(\d)/g, `$1${placeholder}$2`);
+  const matches = protectedText.match(/[^.!?]+(?:[.!?]+["']?)?|[^.!?]+$/g) ?? [protectedText];
+  return matches
+    .map((segment) => segment.replaceAll(placeholder, '.').trim())
+    .filter(Boolean);
+}
+
 export function flattenCaptionLines(slides: SlideSegment[]): Array<{ slideIndex: number; slideTitle: string; text: string; isSlideStart: boolean }> {
   const out: Array<{ slideIndex: number; slideTitle: string; text: string; isSlideStart: boolean }> = [];
   for (const slide of slides) {
     if (slide.lines.length === 0) continue;
     slide.lines.forEach((raw, idx) => {
-      // Split long paragraphs into comfortable readable caption chunks
-      const sentences = raw.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g) ?? [raw];
+      const sentences = splitSentences(stripMarkdownInline(raw));
       sentences.forEach((s, sIdx) => {
         const clean = s.trim();
         if (!clean) return;
@@ -106,6 +147,12 @@ export function formatClock(seconds: number): string {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
+export function slugifyFilename(name: string, fallback = 'stage-script'): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return (cleaned.replace(/\s+/g, '_').slice(0, 80) || fallback);
+}
+
 export interface ReadabilityReport {
   words: number;
   cueCount: number;
@@ -120,13 +167,19 @@ export interface ReadabilityReport {
 export function analyzeScriptReadability(markdown: string): ReadabilityReport {
   const words = countSpokenWords(markdown);
   const cueCount = [...markdown.matchAll(CUE_TAG_PATTERN)].length;
-  const plain = markdown
-    .replace(/^#{1,3}\s+.*$/gm, ' ')
-    .replace(/^---+$/gm, ' ')
-    .replace(CUE_TAG_PATTERN, ' ')
-    .trim();
-  const rawSentences = plain ? (plain.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? []) : [];
-  const cleanedSentences = rawSentences.map((s) => s.replace(/\s+/g, ' ').trim()).filter((s) => countSpokenWords(s) > 0);
+  const lines = markdown
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !/^#{1,3}(\s|$)/.test(line) && !/^---+$/.test(line));
+  const cleanedSentences: string[] = [];
+  for (const line of lines) {
+    const noCues = stripMarkdownInline(line).replace(CUE_TAG_PATTERN, ' ');
+    for (const sentence of splitSentences(noCues)) {
+      const normalized = sentence.replace(/\s+/g, ' ').trim();
+      if (countSpokenWords(normalized) > 0) cleanedSentences.push(normalized);
+    }
+  }
   const longSentences = cleanedSentences
     .map((text) => ({ text, words: countSpokenWords(text) }))
     .filter((item) => item.words > 28);
@@ -144,12 +197,12 @@ export function analyzeScriptReadability(markdown: string): ReadabilityReport {
 
 export function rebuildMarkdownFromSlides(slides: Array<{ title: string; rawText: string }>): string {
   return slides
-    .map((s, i) => `## ${s.title.trim() || `Slide ${i + 1}`}\n${s.rawText.trim()}`)
+    .map((s, i) => `## ${s.title || `Slide ${i + 1}`}\n${s.rawText}`)
     .join('\n\n---\n\n');
 }
 
 export function stripToPlainText(markdown: string): string {
-  return markdown
+  return stripMarkdownInline(markdown)
     .replace(/\r\n/g, '\n')
     .replace(/^---+$/gm, '')
     .replace(/^#{1,3}\s+(.+)$/gm, '$1')
@@ -179,7 +232,7 @@ export function exportScriptToSrt(markdown: string, wpm: number): string {
   const cues: string[] = [];
   let cursor = 0;
   for (const line of lines) {
-    const clean = line.text
+    const clean = stripMarkdownInline(line.text)
       .replace(CUE_TAG_PATTERN, '')
       .replace(/[ \t]{2,}/g, ' ')
       .replace(/[ \t]+([.,!?;:])/g, '$1')
@@ -195,13 +248,21 @@ export function exportScriptToSrt(markdown: string, wpm: number): string {
   return cues.join('\n\n') + (cues.length > 0 ? '\n' : '');
 }
 
-function decodeXmlEntities(str: string): string {
+export function decodeXmlEntities(str: string): string {
   return str
-    .replace(/&amp;/g, '&')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _;
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 function extractDrawingText(xml: string): string {
@@ -216,37 +277,98 @@ function extractDrawingText(xml: string): string {
   return lines.join('\n');
 }
 
+function resolveZipTarget(baseDir: string, target: string): string {
+  const clean = decodeXmlEntities(target).replace(/\\/g, '/');
+  if (clean.startsWith('/')) return clean.slice(1);
+  const parts = `${baseDir}/${clean}`.split('/');
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+function parseRelationships(xml: string): Map<string, { target: string; type: string }> {
+  const map = new Map<string, { target: string; type: string }>();
+  for (const match of xml.matchAll(/<Relationship\b([^>]*)\/?>/gi)) {
+    const attrs = match[1];
+    const id = attrs.match(/\bId="([^"]+)"/i)?.[1];
+    const target = attrs.match(/\bTarget="([^"]+)"/i)?.[1];
+    const type = attrs.match(/\bType="([^"]+)"/i)?.[1] ?? '';
+    if (id && target) map.set(id, { target, type });
+  }
+  return map;
+}
+
+const MAX_PPTX_BYTES = 25 * 1024 * 1024;
+
 export async function importPptxToScript(file: File): Promise<{ title: string; markdown: string; slideCount: number }> {
+  if (file.size > MAX_PPTX_BYTES) {
+    throw new Error('That PowerPoint file is larger than 25 MB. Export speaker notes or trim media first.');
+  }
   const buf = await file.arrayBuffer();
   const zip = await JSZip.loadAsync(buf);
 
-  const slideNames = Object.keys(zip.files)
-    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-    .sort((a, b) => {
-      const na = Number(a.match(/slide(\d+)\.xml/i)?.[1] ?? 0);
-      const nb = Number(b.match(/slide(\d+)\.xml/i)?.[1] ?? 0);
-      return na - nb;
-    });
+  let orderedSlides: string[] = [];
+  const presXml = await zip.file('ppt/presentation.xml')?.async('text');
+  const presRelsXml = await zip.file('ppt/_rels/presentation.xml.rels')?.async('text');
+  if (presXml && presRelsXml) {
+    const rels = parseRelationships(presRelsXml);
+    const idMatches = [...presXml.matchAll(/<p:sldId\b[^>]*r:id="([^"]+)"/gi)];
+    orderedSlides = idMatches
+      .map((m) => rels.get(m[1])?.target)
+      .filter((t): t is string => Boolean(t))
+      .map((t) => resolveZipTarget('ppt', t))
+      .filter((path) => Boolean(zip.file(path)));
+  }
+
+  if (orderedSlides.length === 0) {
+    orderedSlides = Object.keys(zip.files)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+      .sort((a, b) => Number(a.match(/slide(\d+)\.xml/i)?.[1] ?? 0) - Number(b.match(/slide(\d+)\.xml/i)?.[1] ?? 0));
+  }
+
+  if (orderedSlides.length === 0) {
+    throw new Error('No slides were found inside that .pptx file.');
+  }
 
   const sections: string[] = [];
-  for (const slidePath of slideNames) {
-    const num = slidePath.match(/slide(\d+)\.xml/i)?.[1] ?? '1';
-    const notePath = `ppt/notesSlides/notesSlide${num}.xml`;
+  for (let i = 0; i < orderedSlides.length; i += 1) {
+    const slidePath = orderedSlides[i];
+    const displayNum = i + 1;
+    const slideFile = slidePath.split('/').pop() ?? '';
+    const relsPath = `ppt/slides/_rels/${slideFile}.rels`;
     const slideXml = await zip.file(slidePath)?.async('text');
-    const noteXml = await zip.file(notePath)?.async('text');
+    let notePath: string | null = null;
+    const slideRelsXml = await zip.file(relsPath)?.async('text');
+    if (slideRelsXml) {
+      const slideRels = parseRelationships(slideRelsXml);
+      for (const rel of slideRels.values()) {
+        if (/notesSlide/i.test(rel.type) || /notesSlides\//i.test(rel.target)) {
+          notePath = resolveZipTarget('ppt/slides', rel.target);
+          break;
+        }
+      }
+    } else {
+      const fallbackNum = slideFile.match(/slide(\d+)\.xml/i)?.[1];
+      if (fallbackNum) notePath = `ppt/notesSlides/notesSlide${fallbackNum}.xml`;
+    }
+    const noteXml = notePath ? await zip.file(notePath)?.async('text') : undefined;
 
     const slideText = slideXml ? extractDrawingText(slideXml) : '';
     const noteText = noteXml ? extractDrawingText(noteXml) : '';
-    const headingLine = slideText.split('\n').map((l) => l.trim()).find(Boolean) ?? `Slide ${num}`;
+    const headingLine = slideText.split('\n').map((l) => l.trim()).find(Boolean) ?? `Slide ${displayNum}`;
     const body = noteText.trim() || slideText.trim() || '[PAUSE] Add speaker script for this slide.';
-    sections.push(`## Slide ${num}: ${headingLine.slice(0, 64)}\n${body}`);
+    sections.push(`## Slide ${displayNum}: ${headingLine.slice(0, 64)}\n${body}`);
   }
 
   const baseName = file.name.replace(/\.pptx$/i, '').trim() || 'Imported Deck';
   return {
     title: baseName,
     markdown: sections.join('\n\n---\n\n'),
-    slideCount: slideNames.length,
+    slideCount: orderedSlides.length,
   };
 }
 

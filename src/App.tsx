@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   FileUp,
+  Flag,
   FlipHorizontal2,
   GripVertical,
   HelpCircle,
@@ -42,10 +43,13 @@ import {
   importPptxToScript,
   rebuildMarkdownFromSlides,
   recommendedWpm,
+  slugifyFilename,
   splitScriptIntoSlides,
+  stripMarkdownInline,
   stripToPlainText,
 } from './scriptParser';
 import type {
+  ClipFlag,
   PrompterMode,
   PrompterSettings,
   RehearsalSession,
@@ -53,7 +57,16 @@ import type {
   ScriptFolder,
 } from './types';
 import { mergeStageBackup, parseStageBackup, type ParsedStageBackup, type StageStore } from './data/backup';
-import { clearAllClipRecords, deleteClipRecord, loadClipRecords, saveClipRecord } from './data/clips';
+import {
+  clearAllClipRecords,
+  deleteClipRecord,
+  deleteSlideImage,
+  deleteSlideImagesForScript,
+  loadAllSlideImages,
+  loadClipRecords,
+  saveClipRecord,
+  saveSlideImage,
+} from './data/clips';
 import type { StageCloud } from './data/cloud';
 import { hasSession } from './data/session';
 import { getOrCreateClientId, type VaultRecordEnvelope, type VaultSyncStatus } from './vaultSync';
@@ -70,6 +83,8 @@ const TAB_DEFS: Array<[StageTab, string]> = [
 
 const STORAGE_KEY = 'harsh-stage-vault-v1';
 const SETTINGS_KEY = 'harsh-stage-settings-v3';
+const DEVICES_KEY = 'harsh-stage-devices-v1';
+const MAX_SLIDE_IMG_BYTES = 5 * 1024 * 1024;
 const FOLDERS: ScriptFolder[] = ['3MT / Talks', 'Presentations', 'Thesis Defense', 'Interview STAR', 'Quick Scripts'];
 const CUE_PRESETS = ['[PAUSE]', '[SMILE]', '[ADVANCE]', '[SLOW]', '[BREATHE]'];
 
@@ -92,6 +107,7 @@ const DEFAULT_SETTINGS: PrompterSettings = {
   fontFamily: 'sans',
   lineSpacing: 'normal',
   autoPauseOnCue: false,
+  pauseOnSilence: false,
   keepClipsLocal: true,
 };
 
@@ -105,6 +121,7 @@ interface SessionClip {
   hasAudio: boolean;
   createdAt: string;
   savedLocally?: boolean;
+  flags?: ClipFlag[];
 }
 
 function formatBytes(bytes: number): string {
@@ -158,11 +175,55 @@ function loadStore(clientId: string): StageStore {
   return empty;
 }
 
+const clampNum = (value: unknown, min: number, max: number, fallback: number) => (
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+);
+const pickOne = <T extends string | number>(value: unknown, options: readonly T[], fallback: T): T => (
+  options.includes(value as T) ? (value as T) : fallback
+);
+
 function loadSettings(): PrompterSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<PrompterSettings>) } : DEFAULT_SETTINGS;
+    if (!raw) return DEFAULT_SETTINGS;
+    const p = JSON.parse(raw) as Partial<PrompterSettings>;
+    return {
+      mode: pickOne(p.mode, ['split', 'crawl', 'captions', 'classic'], DEFAULT_SETTINGS.mode),
+      wpm: Math.round(clampNum(p.wpm, 70, 260, DEFAULT_SETTINGS.wpm)),
+      fontSize: Math.round(clampNum(p.fontSize, 20, 46, DEFAULT_SETTINGS.fontSize)),
+      crawlTiltDeg: Math.round(clampNum(p.crawlTiltDeg, 14, 42, DEFAULT_SETTINGS.crawlTiltDeg)),
+      overlayOpacity: clampNum(p.overlayOpacity, 0.2, 0.95, DEFAULT_SETTINGS.overlayOpacity),
+      overlayWidthPct: Math.round(clampNum(p.overlayWidthPct, 55, 100, DEFAULT_SETTINGS.overlayWidthPct)),
+      mirrorVideo: typeof p.mirrorVideo === 'boolean' ? p.mirrorVideo : DEFAULT_SETTINGS.mirrorVideo,
+      showGuides: typeof p.showGuides === 'boolean' ? p.showGuides : DEFAULT_SETTINGS.showGuides,
+      showSlideCard: typeof p.showSlideCard === 'boolean' ? p.showSlideCard : DEFAULT_SETTINGS.showSlideCard,
+      burnCaptions: typeof p.burnCaptions === 'boolean' ? p.burnCaptions : DEFAULT_SETTINGS.burnCaptions,
+      countdownSec: pickOne(p.countdownSec, [0, 3, 5] as const, DEFAULT_SETTINGS.countdownSec),
+      textColor: pickOne(p.textColor, ['gold', 'white'], DEFAULT_SETTINGS.textColor),
+      cameraSide: pickOne(p.cameraSide, ['left', 'right'], DEFAULT_SETTINGS.cameraSide),
+      splitScriptPct: Math.round(clampNum(p.splitScriptPct, 35, 78, DEFAULT_SETTINGS.splitScriptPct)),
+      cameraHeightPct: Math.round(clampNum(p.cameraHeightPct, 35, 85, DEFAULT_SETTINGS.cameraHeightPct)),
+      fontFamily: pickOne(p.fontFamily, ['sans', 'serif'], DEFAULT_SETTINGS.fontFamily),
+      lineSpacing: pickOne(p.lineSpacing, ['cozy', 'normal', 'airy'], DEFAULT_SETTINGS.lineSpacing),
+      autoPauseOnCue: typeof p.autoPauseOnCue === 'boolean' ? p.autoPauseOnCue : DEFAULT_SETTINGS.autoPauseOnCue,
+      pauseOnSilence: typeof p.pauseOnSilence === 'boolean' ? p.pauseOnSilence : DEFAULT_SETTINGS.pauseOnSilence,
+      keepClipsLocal: typeof p.keepClipsLocal === 'boolean' ? p.keepClipsLocal : DEFAULT_SETTINGS.keepClipsLocal,
+    };
   } catch { return DEFAULT_SETTINGS; }
+}
+
+function loadSavedDevices(): { videoId: string; audioId: string } {
+  try {
+    const raw = localStorage.getItem(DEVICES_KEY);
+    if (!raw) return { videoId: '', audioId: '' };
+    const p = JSON.parse(raw) as { videoId?: unknown; audioId?: unknown };
+    return {
+      videoId: typeof p.videoId === 'string' ? p.videoId : '',
+      audioId: typeof p.audioId === 'string' ? p.audioId : '',
+    };
+  } catch {
+    return { videoId: '', audioId: '' };
+  }
 }
 
 function playEndChime() {
@@ -176,6 +237,7 @@ function playEndChime() {
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.55);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => { void ctx.close().catch(() => undefined); };
     osc.start();
     osc.stop(ctx.currentTime + 0.55);
   } catch { /* optional */ }
@@ -191,15 +253,16 @@ function downloadText(name: string, content: string, mime: string) {
 }
 
 function renderWithCueTags(text: string) {
+  const clean = stripMarkdownInline(text);
   const parts: Array<{ type: 'text' | 'cue'; value: string }> = [];
   let lastIdx = 0;
-  for (const match of text.matchAll(CUE_TAG_PATTERN)) {
+  for (const match of clean.matchAll(CUE_TAG_PATTERN)) {
     const idx = match.index ?? 0;
-    if (idx > lastIdx) parts.push({ type: 'text', value: text.slice(lastIdx, idx) });
+    if (idx > lastIdx) parts.push({ type: 'text', value: clean.slice(lastIdx, idx) });
     parts.push({ type: 'cue', value: match[0].slice(1, -1).toUpperCase() });
     lastIdx = idx + match[0].length;
   }
-  if (lastIdx < text.length) parts.push({ type: 'text', value: text.slice(lastIdx) });
+  if (lastIdx < clean.length) parts.push({ type: 'text', value: clean.slice(lastIdx) });
   return parts.map((p, i) => (p.type === 'cue' ? <span key={i} className="cue-pill">{p.value}</span> : <span key={i}>{p.value}</span>));
 }
 
@@ -252,14 +315,17 @@ export function App() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const [cameraOn, setCameraOn] = useState(false);
+  const [hasAudioTrack, setHasAudioTrack] = useState(false);
   const [startingCamera, setStartingCamera] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedVideoId, setSelectedVideoId] = useState('');
-  const [selectedAudioId, setSelectedAudioId] = useState('');
+  const [selectedVideoId, setSelectedVideoId] = useState(() => loadSavedDevices().videoId);
+  const [selectedAudioId, setSelectedAudioId] = useState(() => loadSavedDevices().audioId);
   const [recording, setRecording] = useState(false);
   const [recElapsedSec, setRecElapsedSec] = useState(0);
+  const [liveFlags, setLiveFlags] = useState<ClipFlag[]>([]);
+  const [fsIdle, setFsIdle] = useState(false);
   const [previewClip, setPreviewClip] = useState<SessionClip | null>(null);
   const [previewRate, setPreviewRate] = useState(1);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -267,10 +333,25 @@ export function App() {
   const [restoreMode, setRestoreMode] = useState<'add' | 'replace'>('add');
   const [heldSlideIdx, setHeldSlideIdx] = useState<number | null>(null);
   const [overSlideIdx, setOverSlideIdx] = useState<number | null>(null);
+  const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
   const [syncState, setSyncState] = useState<{ status: VaultSyncStatus; signedIn: boolean; message?: string }>({ status: 'signed-out', signedIn: false });
   const cloudRef = useRef<StageCloud | null>(null);
   const loadingCloudRef = useRef(false);
   const lastPausedCueRef = useRef<number>(-1);
+  const cameraReqRef = useRef(0);
+  const stopCamAfterRef = useRef(false);
+  const pendingPushesRef = useRef<Map<string, { timer: number; store: string; env: VaultRecordEnvelope<Record<string, unknown>> }>>(new Map());
+  const sessionClipsRef = useRef<SessionClip[]>([]);
+  sessionClipsRef.current = sessionClips;
+  const liveFlagsRef = useRef<ClipFlag[]>([]);
+  liveFlagsRef.current = liveFlags;
+  const vadArmedRef = useRef(false);
+  const vadPausedRef = useRef(false);
+  const lastVoiceMsRef = useRef(0);
+  const playingRef = useRef(false);
+  playingRef.current = playing;
+  const pauseOnSilenceRef = useRef(settings.pauseOnSilence);
+  pauseOnSilenceRef.current = settings.pauseOnSilence;
   const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
   const [draggingSplit, setDraggingSplit] = useState<'col' | 'row' | null>(null);
 
@@ -294,6 +375,7 @@ export function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const crawlShellRef = useRef<HTMLDivElement | null>(null);
   const crawlTrackRef = useRef<HTMLDivElement | null>(null);
   const slideElRefs = useRef<Array<HTMLDivElement | null>>([]);
   const scrollAccumRef = useRef(0);
@@ -304,6 +386,7 @@ export function App() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const burnRafRef = useRef<number | null>(null);
+  const burnTrackRef = useRef<MediaStreamTrack | null>(null);
   const chimePlayedRef = useRef(false);
   const audioMeterFillRef = useRef<HTMLDivElement | null>(null);
   const beginRecordingNowRef = useRef<() => void>(() => undefined);
@@ -339,8 +422,17 @@ export function App() {
     return Math.round((progress - expectedProgress) * activeScript.targetSeconds);
   }, [playing, activeScript.targetSeconds, elapsedSec, progress]);
 
+  const currentSlideTargetSec = activeScript.slideTargets?.[String(currentSlide.index)] ?? 0;
+  const currentSlideElapsedSec = useMemo(() => {
+    if (!currentSlideTargetSec || currentSlideTargetSec <= 0) return null;
+    let wordsBefore = 0;
+    for (let i = 0; i < currentSlide.index; i += 1) wordsBefore += slides[i]?.spokenWordCount ?? 0;
+    const estStart = (wordsBefore / Math.max(1, settings.wpm)) * 60;
+    return Math.max(0, Math.round(elapsedSec - estStart));
+  }, [currentSlide.index, currentSlideTargetSec, elapsedSec, settings.wpm, slides]);
+
   const activeCaptionRef = useRef('');
-  activeCaptionRef.current = captionLines[activeCaptionIdx]?.text.replace(CUE_TAG_PATTERN, '').trim() ?? '';
+  activeCaptionRef.current = stripMarkdownInline(captionLines[activeCaptionIdx]?.text ?? '').replace(CUE_TAG_PATTERN, '').trim();
   const mirrorRef = useRef(settings.mirrorVideo);
   mirrorRef.current = settings.mirrorVideo;
 
@@ -391,40 +483,89 @@ export function App() {
     };
   }, [loadCloud]);
 
-  // Restore saved video clips from IndexedDB on mount
+  useEffect(() => {
+    try { localStorage.setItem(DEVICES_KEY, JSON.stringify({ videoId: selectedVideoId, audioId: selectedAudioId })); } catch { /* ignore */ }
+  }, [selectedVideoId, selectedAudioId]);
+
+  // Restore saved video clips and slide images from IndexedDB on mount
   useEffect(() => {
     let active = true;
-    void loadClipRecords().then((rows) => {
-      if (!active || rows.length === 0) return;
-      const loaded: SessionClip[] = rows.map((row) => ({
-        id: row.id,
-        scriptTitle: row.scriptTitle,
-        url: URL.createObjectURL(row.blob),
-        ext: row.ext,
-        durationSec: row.durationSec,
-        sizeBytes: row.sizeBytes,
-        hasAudio: row.hasAudio,
-        createdAt: row.createdAt,
-        savedLocally: true,
-      }));
-      setSessionClips((prev) => {
-        const seen = new Set(prev.map((c) => c.id));
-        return [...prev, ...loaded.filter((c) => !seen.has(c.id))];
+    if (settings.keepClipsLocal) {
+      void loadClipRecords().then((rows) => {
+        if (!active || rows.length === 0) return;
+        const loaded: SessionClip[] = rows.map((row) => ({
+          id: row.id,
+          scriptTitle: row.scriptTitle,
+          url: URL.createObjectURL(row.blob),
+          ext: row.ext,
+          durationSec: row.durationSec,
+          sizeBytes: row.sizeBytes,
+          hasAudio: row.hasAudio,
+          createdAt: row.createdAt,
+          savedLocally: true,
+          flags: row.flags,
+        }));
+        setSessionClips((prev) => {
+          const seen = new Set(prev.map((c) => c.id));
+          const unique: SessionClip[] = [];
+          for (const clip of loaded) {
+            if (seen.has(clip.id)) {
+              try { URL.revokeObjectURL(clip.url); } catch { /* ignore */ }
+            } else {
+              seen.add(clip.id);
+              unique.push(clip);
+            }
+          }
+          return unique.length > 0 ? [...prev, ...unique] : prev;
+        });
       });
+    }
+    void loadAllSlideImages().then((imgs) => {
+      if (!active || Object.keys(imgs).length === 0) return;
+      setSlideImages((prev) => ({ ...imgs, ...prev }));
     });
     return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Revoke clip blob URLs and stop lingering caption canvas loop on unmount
+  useEffect(() => () => {
+    if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+    burnTrackRef.current?.stop();
+    burnTrackRef.current = null;
+    for (const pending of pendingPushesRef.current.values()) {
+      window.clearTimeout(pending.timer);
+      if (cloudRef.current) void cloudRef.current.pushRecord(pending.store, pending.env);
+    }
+    pendingPushesRef.current.clear();
+    sessionClipsRef.current.forEach((c) => { try { URL.revokeObjectURL(c.url); } catch { /* ignore */ } });
   }, []);
 
   const pushSync = useCallback((storeName: string, env: VaultRecordEnvelope<Record<string, unknown>>) => {
+    const mapKey = `${storeName}:${env.id}`;
+    const existing = pendingPushesRef.current.get(mapKey);
+    if (existing) { window.clearTimeout(existing.timer); pendingPushesRef.current.delete(mapKey); }
     if (cloudRef.current) void cloudRef.current.pushRecord(storeName, env);
   }, []);
 
-  const upsertScript = useCallback((docData: ScriptDoc) => {
+  const schedulePush = useCallback((storeName: string, env: VaultRecordEnvelope<Record<string, unknown>>) => {
+    const mapKey = `${storeName}:${env.id}`;
+    const existing = pendingPushesRef.current.get(mapKey);
+    if (existing) window.clearTimeout(existing.timer);
+    const timer = window.setTimeout(() => {
+      pendingPushesRef.current.delete(mapKey);
+      if (cloudRef.current) void cloudRef.current.pushRecord(storeName, env);
+    }, 750);
+    pendingPushesRef.current.set(mapKey, { timer, store: storeName, env });
+  }, []);
+
+  const upsertScript = useCallback((docData: ScriptDoc, immediate = false) => {
     const stamped = { ...docData, updatedAtMs: Date.now() };
     const env = makeEnv(stamped.id, clientIdRef.current, stamped, stamped.updatedAtMs);
     persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [stamped.id]: env } });
-    pushSync('scripts', env);
-  }, [persistStore, pushSync]);
+    if (immediate) pushSync('scripts', env);
+    else schedulePush('scripts', env);
+  }, [persistStore, pushSync, schedulePush]);
 
   const createNewScript = () => {
     const created: ScriptDoc = {
@@ -435,7 +576,7 @@ export function App() {
       content: '## Opening\nStart with one clear sentence that hooks the room. [PAUSE]\n\n## Main Point\nExplain the key idea in plain words.',
       updatedAtMs: Date.now(),
     };
-    upsertScript(created);
+    upsertScript(created, true);
     setActiveId(created.id);
     restart();
     setTab('editor');
@@ -449,14 +590,19 @@ export function App() {
     persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: tomb } });
     pushSync('scripts', tomb);
     const remaining = scripts.find((s) => s.id !== id);
-    if (remaining) setActiveId(remaining.id);
+    if (remaining) { setActiveId(remaining.id); restart(); }
     if (prev?.data) {
       showToast(`Deleted "${title}"`, () => {
-        const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
+        const curTomb = storeRef.current.scripts[id];
+        const restored = makeEnv(id, clientIdRef.current, prev.data, Math.max(Date.now(), (curTomb?.updatedAtMs ?? 0) + 1));
         persistStore({ ...storeRef.current, scripts: { ...storeRef.current.scripts, [id]: restored } });
         pushSync('scripts', restored);
         setActiveId(id);
+        restart();
       });
+    } else {
+      void deleteSlideImagesForScript(id);
+      setSlideImages((cur) => Object.fromEntries(Object.entries(cur).filter(([k]) => !k.startsWith(`${id}:`))));
     }
   };
 
@@ -465,10 +611,22 @@ export function App() {
       ...activeScript,
       id: uid('scr'),
       title: `${activeScript.title} (Copy)`,
+      slideTargets: activeScript.slideTargets ? { ...activeScript.slideTargets } : undefined,
       updatedAtMs: Date.now(),
     };
-    upsertScript(copy);
+    upsertScript(copy, true);
+    const copiedImgs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(slideImages)) {
+      if (k.startsWith(`${activeScript.id}:`)) {
+        const idx = k.slice(activeScript.id.length + 1);
+        const newKey = `${copy.id}:${idx}`;
+        copiedImgs[newKey] = v;
+        void saveSlideImage(newKey, v);
+      }
+    }
+    if (Object.keys(copiedImgs).length > 0) setSlideImages((prev) => ({ ...prev, ...copiedImgs }));
     setActiveId(copy.id);
+    restart();
     showToast(`Duplicated "${activeScript.title}"`);
   };
 
@@ -482,12 +640,13 @@ export function App() {
     showToast(`Discarded clip "${clip.scriptTitle}"`);
   };
 
-  const logRehearsal = useCallback((durationSec: number) => {
+  const logRehearsal = useCallback((durationSec: number, flags: ClipFlag[] = []) => {
     if (durationSec < 3) return;
     const rec: RehearsalSession = {
       id: uid('ses'), scriptId: activeScript.id, scriptTitle: activeScript.title,
       dateIso: new Date().toISOString(), durationSec: Math.round(durationSec),
       targetSeconds: activeScript.targetSeconds, wpm: settings.wpm, mode: settings.mode, note: '',
+      ...(flags.length > 0 ? { flags } : {}),
     };
     const env = makeEnv(rec.id, clientIdRef.current, rec);
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [rec.id]: env } });
@@ -497,7 +656,7 @@ export function App() {
   const updateSession = (rec: RehearsalSession) => {
     const env = makeEnv(rec.id, clientIdRef.current, rec);
     persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [rec.id]: env } });
-    pushSync('sessions', env);
+    schedulePush('sessions', env);
   };
 
   const deleteSession = (id: string) => {
@@ -507,7 +666,8 @@ export function App() {
     pushSync('sessions', tomb);
     if (prev?.data) {
       showToast('Removed log entry', () => {
-        const restored = makeEnv(id, clientIdRef.current, prev.data, Date.now());
+        const curTomb = storeRef.current.sessions[id];
+        const restored = makeEnv(id, clientIdRef.current, prev.data, Math.max(Date.now(), (curTomb?.updatedAtMs ?? 0) + 1));
         persistStore({ ...storeRef.current, sessions: { ...storeRef.current.sessions, [id]: restored } });
         pushSync('sessions', restored);
       });
@@ -515,10 +675,12 @@ export function App() {
   };
 
   const stopCamera = useCallback(() => {
+    cameraReqRef.current += 1;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     if (audioMeterFillRef.current) audioMeterFillRef.current.style.width = '0%';
+    setHasAudioTrack(false);
     setCameraOn(false);
   }, []);
 
@@ -529,45 +691,68 @@ export function App() {
       setStatusMsg('Camera API unavailable in this browser.');
       return false;
     }
+    const reqId = cameraReqRef.current + 1;
+    cameraReqRef.current = reqId;
     setStartingCamera(true);
     try {
-      stopCamera();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
       const videoConstraints: MediaTrackConstraints = vidId
         ? { deviceId: { exact: vidId }, width: { ideal: 1280 }, height: { ideal: 720 } }
         : { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
       let stream: MediaStream;
       let micAttached = true;
+      let micDenied = false;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: videoConstraints,
           audio: audId ? { deviceId: { exact: audId } } : true,
         });
-      } catch {
-        // Fallback to video-only if no mic is available or mic permission fails
+      } catch (firstErr) {
+        const name = firstErr instanceof DOMException ? firstErr.name : '';
+        if (name === 'NotAllowedError' || name === 'SecurityError') micDenied = true;
+        // Fallback to video-only when audio device is missing or audio permission fails
         stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
         micAttached = false;
+      }
+      if (cameraReqRef.current !== reqId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
       }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
       }
+      const activeVid = stream.getVideoTracks()[0]?.getSettings().deviceId;
+      const activeAud = stream.getAudioTracks()[0]?.getSettings().deviceId;
+      if (activeVid) setSelectedVideoId(activeVid);
+      if (activeAud) setSelectedAudioId(activeAud);
+      setHasAudioTrack(stream.getAudioTracks().length > 0);
       setCameraOn(true);
-      if (!micAttached) setStatusMsg('Camera is on (no microphone detected — recording video only).');
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
-      setAudioDevices(devices.filter((d) => d.kind === 'audioinput'));
+      if (!micAttached) {
+        setStatusMsg(micDenied
+          ? 'Camera is on (microphone permission denied — recording video only).'
+          : 'Camera is on (no microphone detected — recording video only).');
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      if (cameraReqRef.current === reqId) {
+        setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
+        setAudioDevices(devices.filter((d) => d.kind === 'audioinput'));
+      }
       return true;
     } catch (err) {
+      if (cameraReqRef.current !== reqId) return false;
       const msg = err instanceof Error ? err.message : 'Camera permission was denied.';
       setCameraError(msg);
       setStatusMsg(`Could not start camera: ${msg}`);
+      setHasAudioTrack(false);
       setCameraOn(false);
       return false;
     } finally {
-      setStartingCamera(false);
+      if (cameraReqRef.current === reqId) setStartingCamera(false);
     }
-  }, [selectedAudioId, selectedVideoId, stopCamera]);
+  }, [selectedAudioId, selectedVideoId]);
 
   // Keep camera video element bound when switching tabs or layout modes
   useEffect(() => {
@@ -590,28 +775,57 @@ export function App() {
   useEffect(() => () => stopCamera(), [stopCamera]);
 
   useEffect(() => {
+    if (tab !== 'studio' && countdown !== null) {
+      setCountdown(null);
+      setStatusMsg('Countdown cancelled because you left Studio.');
+    }
+  }, [tab, countdown]);
+
+  useEffect(() => {
     if (tab !== 'studio' || !cameraOn || !streamRef.current || streamRef.current.getAudioTracks().length === 0) return;
     let raf = 0;
     let ctx: AudioContext | null = null;
+    let src: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
     try {
       ctx = new AudioContext();
-      const src = ctx.createMediaStreamSource(streamRef.current);
-      const analyser = ctx.createAnalyser();
+      void ctx.resume().catch(() => undefined);
+      src = ctx.createMediaStreamSource(streamRef.current);
+      analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       src.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
+      lastVoiceMsRef.current = performance.now();
       const tick = () => {
+        if (!analyser) return;
         analyser.getByteTimeDomainData(data);
         let peak = 0;
         for (let i = 0; i < data.length; i += 1) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
         if (audioMeterFillRef.current) {
           audioMeterFillRef.current.style.width = `${Math.min(100, peak * 190)}%`;
         }
+        if (pauseOnSilenceRef.current && vadArmedRef.current) {
+          const nowMs = performance.now();
+          if (peak > 0.055) {
+            lastVoiceMsRef.current = nowMs;
+            if (vadPausedRef.current && !playingRef.current) {
+              vadPausedRef.current = false;
+              setPlaying(true);
+            }
+          } else if (peak < 0.035 && playingRef.current && nowMs - lastVoiceMsRef.current > 1500) {
+            vadPausedRef.current = true;
+            setPlaying(false);
+          }
+        }
         raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);
     } catch { /* meter optional */ }
-    return () => { cancelAnimationFrame(raf); void ctx?.close(); };
+    return () => {
+      cancelAnimationFrame(raf);
+      try { src?.disconnect(); analyser?.disconnect(); } catch { /* ignore */ }
+      void ctx?.close().catch(() => undefined);
+    };
   }, [cameraOn, tab]);
 
   // Smooth auto-scroll: native scrollTop for Split/Overlay, transform for Crawl
@@ -629,25 +843,34 @@ export function App() {
       setElapsedSec(elapsedRef.current);
 
       if (settings.mode === 'crawl') {
-        const max = Math.max(1, (crawlTrackRef.current?.scrollHeight ?? 900) - 120);
+        const trackH = crawlTrackRef.current?.scrollHeight ?? 900;
+        const shellH = crawlShellRef.current?.clientHeight ?? 280;
+        const max = Math.max(1, trackH - Math.min(trackH - 1, Math.round(shellH * 0.45)) + 96);
         crawlScrollRef.current = Math.min(max, crawlScrollRef.current + pxPerSec * dt);
         setCrawlScrollPx(crawlScrollRef.current);
         const pct = Math.min(1, Math.max(0, crawlScrollRef.current / max));
         setProgress(pct);
-        if (crawlScrollRef.current >= max && max > 40) { setPlaying(false); return; }
+        if (crawlScrollRef.current >= max) { vadArmedRef.current = false; setPlaying(false); return; }
       } else if (settings.mode === 'captions') {
         const est = Math.max(1, estimateReadSeconds(totalWords, settings.wpm));
         const pct = Math.min(1, elapsedRef.current / est);
         setProgress(pct);
-        if (pct >= 1) { setPlaying(false); return; }
+        if (pct >= 1) { vadArmedRef.current = false; setPlaying(false); return; }
       } else if (scrollerRef.current) {
         const el = scrollerRef.current;
-        const max = Math.max(1, el.scrollHeight - el.clientHeight);
-        scrollAccumRef.current = Math.min(max, scrollAccumRef.current + pxPerSec * dt);
-        el.scrollTop = scrollAccumRef.current;
-        const pct = Math.min(1, Math.max(0, scrollAccumRef.current / max));
-        setProgress(pct);
-        if (scrollAccumRef.current >= max && max > 40) { setPlaying(false); return; }
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (max <= 2) {
+          const est = Math.max(1, estimateReadSeconds(totalWords, settings.wpm));
+          const pct = Math.min(1, elapsedRef.current / est);
+          setProgress(pct);
+          if (pct >= 1) { vadArmedRef.current = false; setPlaying(false); return; }
+        } else {
+          scrollAccumRef.current = Math.min(max, scrollAccumRef.current + pxPerSec * dt);
+          el.scrollTop = scrollAccumRef.current;
+          const pct = Math.min(1, Math.max(0, scrollAccumRef.current / max));
+          setProgress(pct);
+          if (scrollAccumRef.current >= max) { vadArmedRef.current = false; setPlaying(false); return; }
+        }
       }
       raf = requestAnimationFrame(frame);
     };
@@ -659,25 +882,46 @@ export function App() {
   useEffect(() => {
     if (!playing || !settings.autoPauseOnCue) return;
     const line = captionLines[activeCaptionIdx];
-    if (line && /\[PAUSE\]/i.test(line.text) && lastPausedCueRef.current !== activeCaptionIdx) {
+    if (line && /\[PAUSE(?:\s+\d+\s*s?)?\]/i.test(line.text) && lastPausedCueRef.current !== activeCaptionIdx) {
       lastPausedCueRef.current = activeCaptionIdx;
+      vadArmedRef.current = false;
       setPlaying(false);
       showToast('Paused at [PAUSE] cue — press Space to continue.');
     }
   }, [activeCaptionIdx, captionLines, playing, settings.autoPauseOnCue, showToast]);
 
   useEffect(() => {
-    if (activeScript.targetSeconds > 0 && elapsedSec >= activeScript.targetSeconds && !chimePlayedRef.current) {
+    if (playing && activeScript.targetSeconds > 0 && elapsedSec >= activeScript.targetSeconds && !chimePlayedRef.current) {
       chimePlayedRef.current = true;
       playEndChime();
     }
-  }, [activeScript.targetSeconds, elapsedSec]);
+  }, [activeScript.targetSeconds, elapsedSec, playing]);
+
+  const togglePlay = useCallback(() => {
+    setPlaying((prev) => {
+      const next = !prev;
+      vadPausedRef.current = false;
+      vadArmedRef.current = next;
+      if (next) lastVoiceMsRef.current = performance.now();
+      return next;
+    });
+  }, []);
+
+  const flagMoment = useCallback(() => {
+    const sec = Math.max(0, Math.round((recording ? (Date.now() - recStartMsRef.current) / 1000 : elapsedRef.current) * 10) / 10);
+    const next: ClipFlag = { sec, slideTitle: currentSlide?.title || `Slide ${activeSlideIndex + 1}` };
+    setLiveFlags((prev) => [...prev, next]);
+    showToast(`Flagged ${formatClock(sec)} · ${next.slideTitle}`);
+  }, [activeSlideIndex, currentSlide?.title, recording, showToast]);
 
   const restart = useCallback(() => {
+    vadArmedRef.current = false;
+    vadPausedRef.current = false;
     setPlaying(false);
     elapsedRef.current = 0;
     setElapsedSec(0);
     setProgress(0);
+    setLiveFlags([]);
     crawlScrollRef.current = 0;
     setCrawlScrollPx(0);
     scrollAccumRef.current = 0;
@@ -692,55 +936,81 @@ export function App() {
     const max = Math.max(1, el.scrollHeight - el.clientHeight);
     if (!playing) scrollAccumRef.current = el.scrollTop;
     else if (Math.abs(el.scrollTop - scrollAccumRef.current) > 24) scrollAccumRef.current = el.scrollTop;
-    setProgress(Math.min(1, Math.max(0, el.scrollTop / max)));
+    const nextPct = Math.min(1, Math.max(0, el.scrollTop / max));
+    if (nextPct < progress - 0.05) lastPausedCueRef.current = -1;
+    setProgress(nextPct);
   };
 
-  const handleCrawlWheel = (e: React.WheelEvent) => {
-    const max = Math.max(1, (crawlTrackRef.current?.scrollHeight ?? 900) - 120);
-    const next = Math.max(0, Math.min(max, crawlScrollRef.current + e.deltaY * 0.85));
-    crawlScrollRef.current = next;
-    setCrawlScrollPx(next);
-    setProgress(next / max);
-  };
+  useEffect(() => {
+    const el = crawlShellRef.current;
+    if (!el || settings.mode !== 'crawl') return undefined;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const trackH = crawlTrackRef.current?.scrollHeight ?? 900;
+      const shellH = el.clientHeight || 280;
+      const max = Math.max(1, trackH - Math.min(trackH - 1, Math.round(shellH * 0.45)) + 96);
+      const next = Math.max(0, Math.min(max, crawlScrollRef.current + e.deltaY * 0.85));
+      crawlScrollRef.current = next;
+      setCrawlScrollPx(next);
+      setProgress(next / max);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [settings.mode, tab]);
 
   const jumpToSlide = useCallback((idx: number) => {
     const clamped = Math.max(0, Math.min(slides.length - 1, idx));
     let wordsBefore = 0;
     for (let i = 0; i < clamped; i += 1) wordsBefore += slides[i].spokenWordCount;
     const frac = wordsBefore / Math.max(1, totalWords);
+    const nextSec = (wordsBefore / Math.max(1, settings.wpm)) * 60;
+    elapsedRef.current = nextSec;
+    setElapsedSec(nextSec);
+    lastPausedCueRef.current = -1;
 
     if (settings.mode === 'crawl') {
-      const max = Math.max(1, (crawlTrackRef.current?.scrollHeight ?? 900) - 120);
+      const trackH = crawlTrackRef.current?.scrollHeight ?? 900;
+      const shellH = crawlShellRef.current?.clientHeight ?? 280;
+      const max = Math.max(1, trackH - Math.min(trackH - 1, Math.round(shellH * 0.45)) + 96);
       crawlScrollRef.current = frac * max;
       setCrawlScrollPx(crawlScrollRef.current);
-    } else if (settings.mode === 'captions') {
-      const nextSec = (wordsBefore / Math.max(1, settings.wpm)) * 60;
-      elapsedRef.current = nextSec;
-      setElapsedSec(nextSec);
-    } else if (scrollerRef.current) {
+    } else if (settings.mode !== 'captions' && scrollerRef.current) {
       const targetEl = slideElRefs.current[clamped];
       const scroller = scrollerRef.current;
       const offset = targetEl ? Math.max(0, targetEl.offsetTop - Math.round(scroller.clientHeight * 0.22)) : frac * Math.max(1, scroller.scrollHeight - scroller.clientHeight);
       scrollAccumRef.current = offset;
-      scroller.scrollTo({ top: offset, behavior: 'smooth' });
+      if (playing) scroller.scrollTop = offset;
+      else scroller.scrollTo({ top: offset, behavior: 'smooth' });
     }
     setProgress(Math.min(1, Math.max(0, frac)));
-  }, [slides, totalWords, settings.mode, settings.wpm]);
+  }, [playing, slides, totalWords, settings.mode, settings.wpm]);
 
-  const stopRecording = useCallback(() => {
+  const stopRecording = useCallback((stopCamAfter = false) => {
+    stopCamAfterRef.current = stopCamAfter;
+    vadArmedRef.current = false;
+    vadPausedRef.current = false;
     const rec = recorderRef.current;
-    if (!rec) { setRecording(false); setPlaying(false); return; }
+    if (!rec) {
+      setRecording(false);
+      setPlaying(false);
+      if (stopCamAfter) { stopCamAfterRef.current = false; stopCamera(); }
+      return;
+    }
     try {
       if (rec.state === 'recording') {
         try { rec.requestData(); } catch { /* optional */ }
         rec.stop();
+      } else if (stopCamAfter) {
+        stopCamAfterRef.current = false;
+        stopCamera();
       }
     } catch (err) {
       setStatusMsg(err instanceof Error ? `Stop failed: ${err.message}` : 'Could not stop recording.');
+      if (stopCamAfter) { stopCamAfterRef.current = false; stopCamera(); }
     }
     setRecording(false);
     setPlaying(false);
-  }, []);
+  }, [stopCamera]);
 
   const beginRecordingNow = useCallback(() => {
     const stream = streamRef.current;
@@ -766,13 +1036,15 @@ export function App() {
         const drawLoop = () => {
           if (!ctx) return;
           ctx.save();
-          if (mirrorRef.current) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
-          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          if (videoEl.readyState >= 2) {
+            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          }
           ctx.restore();
           const caption = activeCaptionRef.current;
           if (caption) {
-            const padX = 48;
-            ctx.font = '600 32px "Avenir Next", Avenir, Helvetica, sans-serif';
+            const fontPx = Math.max(18, Math.round(canvas.height * 0.044));
+            const padX = Math.max(18, Math.round(canvas.width * 0.04));
+            ctx.font = `600 ${fontPx}px "Avenir Next", Avenir, Helvetica, sans-serif`;
             const words = caption.split(/\s+/);
             const lines: string[] = [];
             let cur = '';
@@ -782,19 +1054,20 @@ export function App() {
               else cur = test;
             }
             if (cur) lines.push(cur);
-            const lineH = 42;
-            const boxH = lines.length * lineH + 28;
-            const boxY = canvas.height - boxH - 24;
+            const lineH = Math.round(fontPx * 1.32);
+            const boxH = lines.length * lineH + Math.round(fontPx * 0.85);
+            const boxY = canvas.height - boxH - Math.round(canvas.height * 0.035);
             ctx.fillStyle = 'rgba(0,0,0,0.68)';
             ctx.fillRect(padX, boxY, canvas.width - padX * 2, boxH);
             ctx.fillStyle = settings.textColor === 'gold' ? '#f0cf67' : '#ffffff';
             ctx.textAlign = 'center';
-            lines.forEach((ln, i) => ctx.fillText(ln, canvas.width / 2, boxY + 42 + i * lineH));
+            lines.forEach((ln, i) => ctx.fillText(ln, canvas.width / 2, boxY + Math.round(fontPx * 1.28) + i * lineH));
           }
           burnRafRef.current = requestAnimationFrame(drawLoop);
         };
         burnRafRef.current = requestAnimationFrame(drawLoop);
         const canvasStream = canvas.captureStream(30);
+        burnTrackRef.current = canvasStream.getVideoTracks()[0] ?? null;
         stream.getAudioTracks().forEach((t) => canvasStream.addTrack(t));
         recordStream = canvasStream;
       } catch {
@@ -824,23 +1097,35 @@ export function App() {
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
     };
-    recorder.onerror = () => {
+    const stopBurn = () => {
       if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+      burnTrackRef.current?.stop();
+      burnTrackRef.current = null;
+    };
+
+    recorder.onerror = () => {
+      stopBurn();
+      chunksRef.current = [];
       setRecording(false);
       setPlaying(false);
       setStatusMsg('Recording stopped due to a browser MediaRecorder error.');
+      if (stopCamAfterRef.current) { stopCamAfterRef.current = false; stopCamera(); }
     };
     recorder.onstop = () => {
-      if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+      stopBurn();
+      const capturedChunks = chunksRef.current;
+      chunksRef.current = [];
       const dur = Math.max(0.5, (Date.now() - startMs) / 1000);
-      const blob = new Blob(chunksRef.current, { type: actualMime });
+      const blob = new Blob(capturedChunks, { type: actualMime });
+      const flags = [...liveFlagsRef.current];
       recorderRef.current = null;
+      if (stopCamAfterRef.current) { stopCamAfterRef.current = false; stopCamera(); }
       if (blob.size === 0) {
         setStatusMsg('Recording was empty — try letting it run for at least 1 second and check camera permissions.');
         return;
       }
       const clipId = uid('clip');
-      const createdAt = new Date().toLocaleTimeString();
+      const createdAt = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
       const clip: SessionClip = {
         id: clipId,
         scriptTitle: activeScript.title,
@@ -851,8 +1136,10 @@ export function App() {
         hasAudio,
         createdAt,
         savedLocally: false,
+        ...(flags.length > 0 ? { flags } : {}),
       };
       setSessionClips((prev) => [clip, ...prev]);
+      setPreviewRate(1);
       setPreviewClip(clip);
       if (settings.keepClipsLocal) {
         void saveClipRecord({
@@ -865,15 +1152,20 @@ export function App() {
           hasAudio,
           createdAt,
           savedAtMs: Date.now(),
+          ...(flags.length > 0 ? { flags } : {}),
         }).then((saved) => {
           if (saved) {
             setSessionClips((prev) => prev.map((item) => (item.id === clipId ? { ...item, savedLocally: true } : item)));
             setPreviewClip((cur) => (cur?.id === clipId ? { ...cur, savedLocally: true } : cur));
+            setStatusMsg(`Saved take (${formatClock(dur)} · ${formatBytes(blob.size)}) locally — watch or download now.`);
+          } else {
+            setStatusMsg(`Take ready (${formatClock(dur)} · ${formatBytes(blob.size)}), but browser storage was full — download it now to keep it.`);
           }
         });
+      } else {
+        setStatusMsg(`Take ready (${formatClock(dur)} · ${formatBytes(blob.size)}) — session only until you download it.`);
       }
-      setStatusMsg(`Saved take (${formatClock(dur)} · ${formatBytes(blob.size)}) — watch or download now.`);
-      logRehearsal(dur);
+      logRehearsal(dur, flags);
     };
 
     try {
@@ -882,7 +1174,7 @@ export function App() {
       try {
         recorder.start();
       } catch (err) {
-        if (burnRafRef.current) { cancelAnimationFrame(burnRafRef.current); burnRafRef.current = null; }
+        stopBurn();
         setStatusMsg(`Recorder failed to start: ${err instanceof Error ? err.message : 'unknown error'}`);
         return;
       }
@@ -890,10 +1182,14 @@ export function App() {
 
     recorderRef.current = recorder;
     setRecElapsedSec(0);
+    setLiveFlags([]);
     setRecording(true);
+    vadArmedRef.current = true;
+    vadPausedRef.current = false;
+    lastVoiceMsRef.current = performance.now();
     setPlaying(true);
     setStatusMsg('Recording started — click Stop when finished.');
-  }, [activeScript.title, logRehearsal, settings.burnCaptions, settings.textColor]);
+  }, [activeScript.title, logRehearsal, settings.burnCaptions, settings.keepClipsLocal, settings.textColor, stopCamera]);
 
   beginRecordingNowRef.current = beginRecordingNow;
 
@@ -955,30 +1251,59 @@ export function App() {
     return () => window.clearTimeout(id);
   }, [countdown]);
 
+  // Fullscreen auto-fading controls wake on pointer/touch activity
+  useEffect(() => {
+    if (!fullscreen) { setFsIdle(false); return undefined; }
+    let timer = window.setTimeout(() => { if (playingRef.current) setFsIdle(true); }, 2500);
+    const wake = () => {
+      setFsIdle(false);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { if (playingRef.current) setFsIdle(true); }, 2500);
+    };
+    window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
+    window.addEventListener('keydown', wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
+    };
+  }, [fullscreen, playing]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        if (previewClip) { setPreviewClip(null); return; }
+        if (restoreBackup) { setRestoreBackup(null); return; }
+        if (showShortcuts) { setShowShortcuts(false); return; }
+        if (fullscreen) { setFullscreen(false); return; }
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       if (tab !== 'studio') return;
-      if (e.code === 'Space') { e.preventDefault(); setPlaying((p) => !p); }
+      if (e.code === 'Space') {
+        if (tag === 'BUTTON' || tag === 'A') return;
+        e.preventDefault();
+        togglePlay();
+      }
       else if (e.key === 'ArrowUp') { e.preventDefault(); setSettings((s) => ({ ...s, wpm: Math.min(260, s.wpm + 10) })); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); setSettings((s) => ({ ...s, wpm: Math.max(70, s.wpm - 10) })); }
-      else if (e.key === 'ArrowRight') jumpToSlide(activeSlideIndex + 1);
-      else if (e.key === 'ArrowLeft') jumpToSlide(activeSlideIndex - 1);
+      else if (e.key === 'ArrowRight') { e.preventDefault(); jumpToSlide(activeSlideIndex + 1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); jumpToSlide(activeSlideIndex - 1); }
       else if (e.key.toLowerCase() === 'r') restart();
+      else if (e.key.toLowerCase() === 'b') flagMoment();
       else if (e.key.toLowerCase() === 'm') setSettings((s) => ({ ...s, mirrorVideo: !s.mirrorVideo }));
       else if (e.key.toLowerCase() === 'f') setFullscreen((v) => !v);
       else if (e.key === '[') setSettings((s) => ({ ...s, fontSize: Math.max(20, s.fontSize - 2) }));
       else if (e.key === ']') setSettings((s) => ({ ...s, fontSize: Math.min(46, s.fontSize + 2) }));
       else if (e.key === '?') { e.preventDefault(); setShowShortcuts((v) => !v); }
-      else if (e.key === 'Escape') {
-        if (showShortcuts) setShowShortcuts(false);
-        else if (fullscreen) setFullscreen(false);
-      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSlideIndex, fullscreen, jumpToSlide, restart, showShortcuts, tab]);
+  }, [activeSlideIndex, flagMoment, fullscreen, jumpToSlide, previewClip, restart, restoreBackup, showShortcuts, tab, togglePlay]);
 
   const handleTextScriptImport = async (file: File) => {
     try {
@@ -986,7 +1311,7 @@ export function App() {
       if (!content) { setStatusMsg('That file is empty.'); return; }
       const title = file.name.replace(/\.(txt|md|markdown)$/i, '').trim() || 'Imported Script';
       const docData: ScriptDoc = { id: uid('scr'), title, folder: 'Presentations', targetSeconds: 180, content, updatedAtMs: Date.now() };
-      upsertScript(docData);
+      upsertScript(docData, true);
       setActiveId(docData.id);
       restart();
       setStatusMsg(`Imported "${title}".`);
@@ -998,11 +1323,16 @@ export function App() {
   const handleProgressBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const nextSec = frac * estimateReadSeconds(totalWords, settings.wpm);
+    elapsedRef.current = nextSec;
+    setElapsedSec(nextSec);
+    lastPausedCueRef.current = -1;
     if (scrollerRef.current) {
       const el = scrollerRef.current;
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
       scrollAccumRef.current = frac * max;
-      el.scrollTo({ top: scrollAccumRef.current, behavior: 'smooth' });
+      if (playing) el.scrollTop = scrollAccumRef.current;
+      else el.scrollTo({ top: scrollAccumRef.current, behavior: 'smooth' });
     }
     setProgress(frac);
   };
@@ -1011,7 +1341,7 @@ export function App() {
     try {
       const parsed = await importPptxToScript(file);
       const docData: ScriptDoc = { id: uid('scr'), title: parsed.title, folder: 'Presentations', targetSeconds: 180, content: parsed.markdown, updatedAtMs: Date.now() };
-      upsertScript(docData);
+      upsertScript(docData, true);
       setActiveId(docData.id);
       restart();
       setStatusMsg(`Imported ${parsed.slideCount} slides from ${file.name}.`);
@@ -1021,9 +1351,65 @@ export function App() {
   };
 
   const handleSlideImageUpload = (slideIdx: number, file: File) => {
+    if (!file.type.startsWith('image/')) { setStatusMsg('Please choose an image file.'); return; }
+    if (file.size > MAX_SLIDE_IMG_BYTES) { setStatusMsg('Keep slide images under 5 MB each.'); return; }
     const reader = new FileReader();
-    reader.onload = () => setSlideImages((prev) => ({ ...prev, [`${activeScript.id}:${slideIdx}`]: String(reader.result ?? '') }));
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? '');
+      if (!dataUrl) return;
+      const key = `${activeScript.id}:${slideIdx}`;
+      setSlideImages((prev) => ({ ...prev, [key]: dataUrl }));
+      void saveSlideImage(key, dataUrl).then((ok) => {
+        if (!ok) setStatusMsg('Slide image loaded for this session (browser storage full).');
+      });
+    };
     reader.readAsDataURL(file);
+  };
+
+  const handleBatchSlideImages = (files: FileList) => {
+    const imgs = [...files].filter((f) => f.type.startsWith('image/') && f.size <= MAX_SLIDE_IMG_BYTES).slice(0, slides.length);
+    if (imgs.length === 0) { setStatusMsg('No valid image files under 5 MB selected.'); return; }
+    imgs.forEach((file, idx) => handleSlideImageUpload(idx, file));
+    showToast(`Attached ${imgs.length} slide image${imgs.length === 1 ? '' : 's'}.`);
+  };
+
+  const removeSlideImage = (slideIdx: number) => {
+    const key = `${activeScript.id}:${slideIdx}`;
+    setSlideImages((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    void deleteSlideImage(key);
+  };
+
+  const reorderSlideMeta = (order: number[]) => {
+    const nextTargets: Record<string, number> = {};
+    const prevTargets = activeScript.slideTargets ?? {};
+    order.forEach((oldIdx, newIdx) => {
+      const val = prevTargets[String(oldIdx)];
+      if (val && val > 0) nextTargets[String(newIdx)] = val;
+    });
+    const nextImgs: Record<string, string> = {};
+    const prefix = `${activeScript.id}:`;
+    setSlideImages((prev) => {
+      const copy = { ...prev };
+      for (const k of Object.keys(copy)) {
+        if (k.startsWith(prefix)) delete copy[k];
+      }
+      order.forEach((oldIdx, newIdx) => {
+        const oldVal = prev[`${prefix}${oldIdx}`];
+        if (oldVal) {
+          copy[`${prefix}${newIdx}`] = oldVal;
+          nextImgs[`${prefix}${newIdx}`] = oldVal;
+        }
+      });
+      return copy;
+    });
+    void deleteSlideImagesForScript(activeScript.id).then(() => {
+      for (const [k, v] of Object.entries(nextImgs)) void saveSlideImage(k, v);
+    });
+    return Object.keys(nextTargets).length > 0 ? nextTargets : undefined;
   };
 
   const insertCue = (snippet: string) => {
@@ -1036,8 +1422,12 @@ export function App() {
     requestAnimationFrame(() => { el.focus(); el.selectionStart = el.selectionEnd = start + snippet.length; });
   };
 
-  const mutateSlides = (next: Array<{ title: string; rawText: string }>) => {
-    upsertScript({ ...activeScript, content: rebuildMarkdownFromSlides(next) });
+  const mutateSlides = (next: Array<{ title: string; rawText: string }>, slideTargets?: Record<string, number> | null) => {
+    upsertScript({
+      ...activeScript,
+      content: rebuildMarkdownFromSlides(next),
+      slideTargets: slideTargets === null ? undefined : (slideTargets ?? activeScript.slideTargets),
+    });
   };
 
   const toggleTheme = () => {
@@ -1092,9 +1482,23 @@ export function App() {
   const filteredSessions = useMemo(() => (takeFilter === 'all' ? sessions : sessions.filter((s) => s.scriptId === takeFilter)), [sessions, takeFilter]);
   const codecSupport = useMemo(() => {
     if (typeof MediaRecorder === 'undefined') return [];
-    return ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].map((m) => ({ mime: m, ok: MediaRecorder.isTypeSupported(m) }));
+    return ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].map((m) => {
+      let ok = false;
+      try { ok = MediaRecorder.isTypeSupported(m); } catch { ok = false; }
+      return { mime: m, ok };
+    });
   }, []);
-  const storageBytes = useMemo(() => { try { return new Blob([JSON.stringify(store)]).size; } catch { return 0; } }, [store]);
+  const storageBytes = useMemo(() => (tab === 'settings' ? (() => { try { return new Blob([JSON.stringify(store)]).size; } catch { return 0; } })() : 0), [store, tab]);
+  const totalBudgetSec = useMemo(() => slides.reduce((sum, sl) => sum + (activeScript.slideTargets?.[String(sl.index)] ?? 0), 0), [activeScript.slideTargets, slides]);
+  const syncLabel = syncState.status === 'synced'
+    ? 'Synced'
+    : syncState.status === 'offline'
+      ? 'Offline'
+      : syncState.status === 'action-needed'
+        ? 'Check sync'
+        : syncState.signedIn
+          ? 'Syncing'
+          : 'Sync';
 
   return (
     <div>
@@ -1108,7 +1512,7 @@ export function App() {
 
         <nav className="nav-tabs" aria-label="Stage sections">
           {TAB_DEFS.map(([id, label]) => (
-            <button key={id} type="button" className={`nav-tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
+            <button key={id} type="button" className={`nav-tab ${tab === id ? 'active' : ''}`} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
               {label}
               {id === 'takes' && sessionClips.length > 0 && <span className="tab-count tnum">{sessionClips.length}</span>}
             </button>
@@ -1117,7 +1521,7 @@ export function App() {
 
         <div className="topbar-right">
           {recording && (
-            <button type="button" className="rec-badge-header tnum" onClick={stopRecording} title="Stop recording">
+            <button type="button" className="rec-badge-header tnum" onClick={() => stopRecording()} title="Stop recording">
               <span className="rec-dot" style={{ background: '#fff' }} /> REC {formatClock(recElapsedSec)}
             </button>
           )}
@@ -1135,7 +1539,7 @@ export function App() {
           >
             <span className={`sync-dot ${syncState.status}`} />
             {syncState.signedIn ? <Cloud size={14} /> : <CloudOff size={14} />}
-            <span>{syncState.status === 'synced' ? 'Synced' : syncState.signedIn ? 'Syncing' : 'Sync'}</span>
+            <span>{syncLabel}</span>
           </button>
           <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
             <HelpCircle size={15} />
@@ -1197,7 +1601,7 @@ export function App() {
                 )}
                 <div className="segmented" role="group" aria-label="Layout">
                   {([['split', 'Split'], ['crawl', 'Crawl'], ['captions', 'Captions'], ['classic', 'Overlay']] as Array<[PrompterMode, string]>).map(([m, label]) => (
-                    <button key={m} type="button" className={settings.mode === m ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, mode: m }))}>
+                    <button key={m} type="button" aria-pressed={settings.mode === m} className={settings.mode === m ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, mode: m }))}>
                       {label}
                     </button>
                   ))}
@@ -1236,12 +1640,17 @@ export function App() {
                   <div
                     className="split-progress-bar"
                     role="slider"
+                    tabIndex={0}
                     aria-label="Jump through script"
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(progress * 100)}
-                    title="Click to jump"
+                    title="Click or use arrow keys to jump"
                     onClick={handleProgressBarClick}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight') { e.preventDefault(); jumpToSlide(activeSlideIndex + 1); }
+                      else if (e.key === 'ArrowLeft') { e.preventDefault(); jumpToSlide(activeSlideIndex - 1); }
+                    }}
                   >
                     <div style={{ width: `${Math.round(progress * 100)}%` }} />
                   </div>
@@ -1292,7 +1701,7 @@ export function App() {
                           ? `REC ${formatClock(recElapsedSec)}`
                           : (remaining !== null ? `${remaining < 0 ? '-' : ''}${formatClock(Math.abs(remaining))}` : formatClock(elapsedSec))}
                       </span>
-                      {cameraOn && (
+                      {cameraOn && hasAudioTrack && (
                         <span className="hud-pill" aria-label="Microphone level">
                           <div className="audio-meter"><div ref={audioMeterFillRef} className="audio-meter-fill" style={{ width: '0%' }} /></div>
                         </span>
@@ -1322,7 +1731,12 @@ export function App() {
                       {currentSlideImage && <img src={currentSlideImage} alt={currentSlide.title} />}
                       <div className="row-between">
                         <div style={{ minWidth: 0 }}>
-                          <div className="muted-tiny">Slide {currentSlide.index + 1} of {slides.length}</div>
+                          <div className="muted-tiny tnum">
+                            Slide {currentSlide.index + 1} of {slides.length}
+                            {currentSlideTargetSec > 0 && currentSlideElapsedSec !== null && (
+                              <> · {currentSlideElapsedSec <= currentSlideTargetSec ? `${currentSlideTargetSec - currentSlideElapsedSec}s left` : `+${currentSlideElapsedSec - currentSlideTargetSec}s over`}</>
+                            )}
+                          </div>
                           <strong style={{ fontSize: '0.92rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentSlide.title}</strong>
                         </div>
                         <div className="row-gap" style={{ flexWrap: 'nowrap', gap: 5 }}>
@@ -1346,10 +1760,10 @@ export function App() {
               )}
 
               {settings.mode === 'crawl' && (
-                <div className="prompter-crawl-shell" onWheel={handleCrawlWheel} style={{ width: `${settings.overlayWidthPct}%`, background: `linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,${(settings.overlayOpacity * 0.55).toFixed(2)}) 34%, rgba(0,0,0,${Math.min(0.92, settings.overlayOpacity + 0.16).toFixed(2)}) 100%)` }}>
+                <div ref={crawlShellRef} className="prompter-crawl-shell" style={{ width: `${settings.overlayWidthPct}%`, background: `linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,${(settings.overlayOpacity * 0.55).toFixed(2)}) 34%, rgba(0,0,0,${Math.min(0.92, settings.overlayOpacity + 0.16).toFixed(2)}) 100%)` }}>
                   <div className="crawl-fade-top" aria-hidden="true" />
                   <div className="crawl-plane" style={{ transform: `rotateX(${settings.crawlTiltDeg}deg)` }}>
-                    <div ref={crawlTrackRef} className="crawl-track" style={{ color: settings.textColor === 'gold' ? 'var(--gold)' : '#f7f5f0', fontSize: `${settings.fontSize}px`, transform: `translate3d(0, ${Math.round(96 - crawlScrollPx)}px, 0)` }}>
+                    <div ref={crawlTrackRef} className={`crawl-track script-measure ${settings.fontFamily === 'serif' ? 'is-serif' : ''} space-${settings.lineSpacing}`} style={{ color: settings.textColor === 'gold' ? 'var(--gold)' : '#f7f5f0', fontSize: `${settings.fontSize}px`, transform: `translate3d(0, ${Math.round(96 - crawlScrollPx)}px, 0)` }}>
                       {renderScriptBlocks('center')}
                     </div>
                   </div>
@@ -1357,7 +1771,7 @@ export function App() {
               )}
 
               {settings.mode === 'captions' && (
-                <div className="prompter-captions-shell" style={{ width: `${settings.overlayWidthPct}%`, background: `rgba(10,10,9,${settings.overlayOpacity.toFixed(2)})`, color: textCol, fontSize: `${settings.fontSize}px` }}>
+                <div className={`prompter-captions-shell ${settings.fontFamily === 'serif' ? 'is-serif' : ''} space-${settings.lineSpacing}`} style={{ width: `${settings.overlayWidthPct}%`, background: `rgba(10,10,9,${settings.overlayOpacity.toFixed(2)})`, color: textCol, fontSize: `${settings.fontSize}px` }}>
                   <div className="caption-line active">{captionLines[activeCaptionIdx] ? renderWithCueTags(captionLines[activeCaptionIdx].text) : 'Add lines in the Script tab.'}</div>
                   {captionLines[activeCaptionIdx + 1] && <div className="caption-line next">{renderWithCueTags(captionLines[activeCaptionIdx + 1].text)}</div>}
                 </div>
@@ -1375,11 +1789,31 @@ export function App() {
                   </div>
                 </div>
               )}
+              {fullscreen && (
+                <div className={`fs-controls ${fsIdle ? 'is-idle' : ''}`} role="toolbar" aria-label="Fullscreen controls">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={togglePlay}>
+                    {playing ? <Pause size={14} /> : <Play size={14} />}
+                    {playing ? 'Pause' : 'Play'}
+                  </button>
+                  <button type="button" className={`btn btn-sm btn-record ${recording ? 'is-recording' : ''}`} disabled={startingCamera} onClick={() => void startWithCountdown()}>
+                    {recording ? <Square size={12} /> : <Circle size={12} fill="currentColor" />}
+                    {recording ? formatClock(recElapsedSec) : 'Rec'}
+                  </button>
+                  <button type="button" className="icon-btn icon-btn-ghost" onClick={flagMoment} title="Flag moment (B)" aria-label="Flag moment">
+                    <Flag size={14} />
+                  </button>
+                  <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setSettings((s) => ({ ...s, wpm: Math.max(70, s.wpm - 10) }))} aria-label="Slower">−</button>
+                  <span className="muted-tiny tnum" style={{ color: '#f2f0ea', minWidth: 52, textAlign: 'center' }}>{settings.wpm} wpm</span>
+                  <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setSettings((s) => ({ ...s, wpm: Math.min(260, s.wpm + 10) }))} aria-label="Faster">+</button>
+                  <button type="button" className="icon-btn icon-btn-ghost" onClick={restart} title="Restart (R)" aria-label="Restart"><RotateCcw size={14} /></button>
+                  <button type="button" className="icon-btn icon-btn-ghost" onClick={() => setFullscreen(false)} title="Exit fullscreen (Esc)" aria-label="Exit fullscreen"><Minimize2 size={14} /></button>
+                </div>
+              )}
             </div>
 
             <div className="control-bar">
               <div className="row-gap">
-                <button type="button" className="btn btn-primary btn-lg" onClick={() => setPlaying((p) => !p)}>
+                <button type="button" className="btn btn-primary btn-lg" onClick={togglePlay}>
                   {playing ? <Pause size={16} /> : <Play size={16} />}
                   {playing ? 'Pause' : 'Play'}
                 </button>
@@ -1393,6 +1827,9 @@ export function App() {
                         ? `Stop · ${formatClock(recElapsedSec)}`
                         : 'Record'}
                 </button>
+                <button type="button" className="icon-btn icon-btn-ghost" onClick={flagMoment} title="Flag moment (B)" aria-label="Flag moment">
+                  <Flag size={16} />
+                </button>
                 <button type="button" className="icon-btn icon-btn-ghost" onClick={restart} title="Restart (R)" aria-label="Restart">
                   <RotateCcw size={16} />
                 </button>
@@ -1401,7 +1838,7 @@ export function App() {
               <div className="row-gap" style={{ gap: 16 }}>
                 <label className="control-slider">
                   <span>Speed</span>
-                  <input type="range" min={70} max={260} step={5} value={settings.wpm} onChange={(e) => setSettings((s) => ({ ...s, wpm: Number(e.target.value) }))} />
+                  <input type="range" min={70} max={260} step={1} value={settings.wpm} onChange={(e) => setSettings((s) => ({ ...s, wpm: Number(e.target.value) }))} />
                   <strong>{settings.wpm} wpm</strong>
                 </label>
                 <label className="control-slider">
@@ -1425,7 +1862,7 @@ export function App() {
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSettings((s) => ({ ...s, mirrorVideo: !s.mirrorVideo }))} title="Mirror camera (M)">
                   <FlipHorizontal2 size={14} /> Mirror
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => { if (cameraOn) { if (recording) stopRecording(); stopCamera(); } else void startCamera(); }}>
+                <button type="button" className="btn btn-sm" onClick={() => { if (cameraOn) { if (recording) stopRecording(true); else stopCamera(); } else void startCamera(); }}>
                   {cameraOn ? <CameraOff size={14} /> : <Camera size={14} />}
                   {cameraOn ? 'Cam off' : 'Camera'}
                 </button>
@@ -1450,13 +1887,13 @@ export function App() {
                 <button type="button" className="btn btn-sm" onClick={duplicateScript}>
                   <Copy size={13} /> Duplicate
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.md`, activeScript.content, 'text/markdown')}>
+                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${slugifyFilename(activeScript.title)}.md`, activeScript.content, 'text/markdown')}>
                   <Download size={13} /> .md
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.txt`, stripToPlainText(activeScript.content), 'text/plain')}>
+                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${slugifyFilename(activeScript.title)}.txt`, stripToPlainText(activeScript.content), 'text/plain')}>
                   <Download size={13} /> .txt
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${activeScript.title.replace(/\s+/g, '_')}.srt`, exportScriptToSrt(activeScript.content, settings.wpm), 'application/x-subrip')}>
+                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${slugifyFilename(activeScript.title)}.srt`, exportScriptToSrt(activeScript.content, settings.wpm), 'application/x-subrip')}>
                   <Download size={13} /> .srt
                 </button>
                 {scripts.length > 1 && (
@@ -1509,7 +1946,14 @@ export function App() {
                   <div className="row-gap" style={{ marginTop: 8 }}>
                     <input className="input" style={{ flex: 1 }} placeholder="Find…" value={findText} onChange={(e) => setFindText(e.target.value)} />
                     <input className="input" style={{ flex: 1 }} placeholder="Replace with…" value={replaceText} onChange={(e) => setReplaceText(e.target.value)} />
-                    <button type="button" className="btn btn-sm" disabled={!findText} onClick={() => { upsertScript({ ...activeScript, content: activeScript.content.split(findText).join(replaceText) }); setStatusMsg('Replaced matches.'); }}>Replace all</button>
+                    <button type="button" className="btn btn-sm" disabled={!findText} onClick={() => {
+                      const prevContent = activeScript.content;
+                      const pieces = prevContent.split(findText);
+                      const count = pieces.length - 1;
+                      if (count <= 0) { setStatusMsg(`No matches found for "${findText}".`); return; }
+                      upsertScript({ ...activeScript, content: pieces.join(replaceText) });
+                      showToast(`Replaced ${count} match${count === 1 ? '' : 'es'}.`, () => upsertScript({ ...activeScript, content: prevContent }));
+                    }}>Replace all</button>
                   </div>
                 </details>
               </div>
@@ -1548,7 +1992,7 @@ export function App() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {readability.longSentences.slice(0, 5).map((ls, i) => (
                         <div key={i} className="muted-tiny" style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--bg-subtle)' }}>
-                          <strong style={{ color: 'var(--text)' }}>{ls.words} words:</strong> {ls.text.slice(0, 100)}…
+                          <strong style={{ color: 'var(--text)' }}>{ls.words} words:</strong> {ls.text.length > 100 ? `${ls.text.slice(0, 100)}…` : ls.text}
                         </div>
                       ))}
                     </div>
@@ -1568,14 +2012,27 @@ export function App() {
           <>
             {renderScriptPicker(
               <div className="row-gap">
+                {totalBudgetSec > 0 && (
+                  <span className={`chip tnum ${activeScript.targetSeconds > 0 && totalBudgetSec > activeScript.targetSeconds ? 'warn' : ''}`}>
+                    Budget: {formatClock(totalBudgetSec)}{activeScript.targetSeconds > 0 ? ` / ${formatClock(activeScript.targetSeconds)}` : ''}
+                  </span>
+                )}
+                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                  <FileUp size={13} /> Batch images
+                  <input type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files?.length) handleBatchSlideImages(e.target.files); e.target.value = ''; }} />
+                </label>
                 <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
                   <FileUp size={13} /> Import .pptx
                   <input type="file" accept=".pptx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void handlePptxImport(f); e.target.value = ''; }} />
                 </label>
-                <button type="button" className="btn btn-sm" onClick={() => {
+                <button type="button" className="btn btn-sm" onClick={async () => {
                   const sheet = slides.map((s) => `Slide ${s.index + 1}: ${s.title} (~${estimateReadSeconds(s.spokenWordCount, settings.wpm)}s)\n${s.rawText}`).join('\n\n---\n\n');
-                  void navigator.clipboard?.writeText(sheet);
-                  setStatusMsg('Copied slide notes to clipboard.');
+                  try {
+                    await navigator.clipboard.writeText(sheet);
+                    setStatusMsg('Copied slide notes to clipboard.');
+                  } catch {
+                    setStatusMsg('Browser blocked clipboard access.');
+                  }
                 }}>
                   <Copy size={13} /> Copy notes
                 </button>
@@ -1588,43 +2045,49 @@ export function App() {
             <div className="slide-grid">
               {slides.map((sl, idx) => {
                 const img = slideImages[`${activeScript.id}:${sl.index}`];
+                const budgetVal = activeScript.slideTargets?.[String(idx)] ?? '';
+                const moveSlides = (fromIdx: number, toIdx: number) => {
+                  const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
+                  const order = slides.map((_, i) => i);
+                  const [moved] = arr.splice(fromIdx, 1);
+                  const [movedOrder] = order.splice(fromIdx, 1);
+                  arr.splice(toIdx, 0, moved);
+                  order.splice(toIdx, 0, movedOrder);
+                  const nextTargets = reorderSlideMeta(order);
+                  mutateSlides(arr, nextTargets ?? null);
+                };
                 return (
                   <div
                     key={idx}
-                    draggable
+                    draggable={dragArmedIdx === idx}
                     onDragStart={() => setHeldSlideIdx(idx)}
                     onDragOver={(e) => { if (heldSlideIdx !== null) { e.preventDefault(); setOverSlideIdx(idx); } }}
-                    onDragEnd={() => { setHeldSlideIdx(null); setOverSlideIdx(null); }}
+                    onDragEnd={() => { setHeldSlideIdx(null); setOverSlideIdx(null); setDragArmedIdx(null); }}
                     onDrop={(e) => {
                       e.preventDefault();
-                      if (heldSlideIdx !== null && heldSlideIdx !== idx) {
-                        const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
-                        const [moved] = arr.splice(heldSlideIdx, 1);
-                        arr.splice(idx, 0, moved);
-                        mutateSlides(arr);
-                      }
+                      if (heldSlideIdx !== null && heldSlideIdx !== idx) moveSlides(heldSlideIdx, idx);
                       setHeldSlideIdx(null);
                       setOverSlideIdx(null);
+                      setDragArmedIdx(null);
                     }}
                     className={`card slide-card-drag ${heldSlideIdx === idx ? 'is-held' : ''} ${overSlideIdx === idx && heldSlideIdx !== idx ? 'is-over' : ''}`}
                     style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
                   >
                     <div className="row-between">
                       <span className="row-gap" style={{ gap: 6 }}>
-                        <span className="drag-grip" title="Drag to reorder"><GripVertical size={14} /></span>
+                        <span
+                          className="drag-grip"
+                          title="Drag to reorder"
+                          onPointerDown={() => setDragArmedIdx(idx)}
+                          onPointerUp={() => setDragArmedIdx(null)}
+                        >
+                          <GripVertical size={14} />
+                        </span>
                         <span className="chip tnum">Slide {idx + 1} · ~{estimateReadSeconds(sl.spokenWordCount, settings.wpm)}s</span>
                       </span>
                       <div className="row-gap" style={{ gap: 4 }}>
-                        <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} disabled={idx === 0} onClick={() => {
-                          const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
-                          [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
-                          mutateSlides(arr);
-                        }} aria-label="Move slide earlier"><ArrowUp size={13} /></button>
-                        <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} disabled={idx === slides.length - 1} onClick={() => {
-                          const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
-                          [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
-                          mutateSlides(arr);
-                        }} aria-label="Move slide later"><ArrowDown size={13} /></button>
+                        <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} disabled={idx === 0} onClick={() => moveSlides(idx, idx - 1)} aria-label="Move slide earlier"><ArrowUp size={13} /></button>
+                        <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} disabled={idx === slides.length - 1} onClick={() => moveSlides(idx, idx + 1)} aria-label="Move slide later"><ArrowDown size={13} /></button>
                         {slides.length > 1 && (
                           <button
                             type="button"
@@ -1632,8 +2095,11 @@ export function App() {
                             style={{ width: 28, height: 28 }}
                             onClick={() => {
                               const prevSlides = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
-                              mutateSlides(prevSlides.filter((_, j) => j !== idx));
-                              showToast(`Removed slide ${idx + 1}`, () => mutateSlides(prevSlides));
+                              const prevTargets = activeScript.slideTargets ? { ...activeScript.slideTargets } : undefined;
+                              const keptOrder = slides.map((_, i) => i).filter((i) => i !== idx);
+                              const nextTargets = reorderSlideMeta(keptOrder);
+                              mutateSlides(prevSlides.filter((_, j) => j !== idx), nextTargets ?? null);
+                              showToast(`Removed slide ${idx + 1}`, () => mutateSlides(prevSlides, prevTargets ?? null));
                             }}
                             aria-label="Delete slide"
                           >
@@ -1642,21 +2108,50 @@ export function App() {
                         )}
                       </div>
                     </div>
-                    {img && <img src={img} alt={sl.title} className="slide-card-img" />}
-                    <input className="input" value={sl.title} onChange={(e) => {
+                    {img && (
+                      <div className="slide-img-wrap">
+                        <img src={img} alt={sl.title} className="slide-card-img" />
+                        <button type="button" className="slide-img-remove" onClick={() => removeSlideImage(sl.index)} aria-label={`Remove image for ${sl.title}`}>
+                          <X size={13} />
+                        </button>
+                      </div>
+                    )}
+                    <input className="input" aria-label={`Slide ${idx + 1} title`} value={sl.title} onChange={(e) => {
                       const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
                       arr[idx].title = e.target.value;
                       mutateSlides(arr);
                     }} />
-                    <textarea className="textarea" rows={5} value={sl.rawText} onChange={(e) => {
+                    <textarea className="textarea" aria-label={`Slide ${idx + 1} script`} rows={5} value={sl.rawText} onChange={(e) => {
                       const arr = slides.map((s) => ({ title: s.title, rawText: s.rawText }));
                       arr[idx].rawText = e.target.value;
                       mutateSlides(arr);
                     }} />
-                    <label className="btn btn-sm btn-ghost" style={{ cursor: 'pointer', alignSelf: 'flex-start', border: '1px solid var(--rule)' }}>
-                      {img ? 'Change image' : '+ Slide image'}
-                      <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) handleSlideImageUpload(sl.index, f); e.target.value = ''; }} />
-                    </label>
+                    <div className="row-between">
+                      <label className="btn btn-sm btn-ghost" style={{ cursor: 'pointer', border: '1px solid var(--rule)' }}>
+                        {img ? 'Change image' : '+ Slide image'}
+                        <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) handleSlideImageUpload(sl.index, f); e.target.value = ''; }} />
+                      </label>
+                      <label className="row-gap muted-tiny" style={{ gap: 6 }}>
+                        <span>Target (s)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={3600}
+                          className="input slide-budget-input tnum"
+                          aria-label={`Target seconds for slide ${idx + 1}`}
+                          placeholder="—"
+                          value={budgetVal}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const nextTargets = { ...(activeScript.slideTargets ?? {}) };
+                            const num = Number(raw);
+                            if (!raw || !Number.isFinite(num) || num <= 0) delete nextTargets[String(idx)];
+                            else nextTargets[String(idx)] = Math.round(num);
+                            upsertScript({ ...activeScript, slideTargets: Object.keys(nextTargets).length > 0 ? nextTargets : undefined });
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
                 );
               })}
@@ -1668,9 +2163,9 @@ export function App() {
         {tab === 'takes' && (
           <>
             <div className="kpi-grid">
-              <div className="kpi-card"><div className="kpi-label">Logged takes</div><div className="kpi-value tnum">{sessions.length}</div></div>
-              <div className="kpi-card"><div className="kpi-label">Practice time</div><div className="kpi-value tnum">{formatClock(sessions.reduce((s, r) => s + r.durationSec, 0))}</div></div>
-              <div className="kpi-card"><div className="kpi-label">Average speed</div><div className="kpi-value tnum">{sessions.length > 0 ? `${Math.round(sessions.reduce((s, r) => s + r.wpm, 0) / sessions.length)} wpm` : '—'}</div></div>
+              <div className="kpi-card"><div className="kpi-label">Logged takes</div><div className="kpi-value tnum">{filteredSessions.length}</div></div>
+              <div className="kpi-card"><div className="kpi-label">Practice time</div><div className="kpi-value tnum">{formatClock(filteredSessions.reduce((s, r) => s + r.durationSec, 0))}</div></div>
+              <div className="kpi-card"><div className="kpi-label">Average speed</div><div className="kpi-value tnum">{filteredSessions.length > 0 ? `${Math.round(filteredSessions.reduce((s, r) => s + r.wpm, 0) / filteredSessions.length)} wpm` : '—'}</div></div>
             </div>
 
             {sessionClips.length > 0 && (
@@ -1688,7 +2183,7 @@ export function App() {
                       </div>
                       <div className="row-gap">
                         <button type="button" className="btn btn-sm" onClick={() => { setPreviewRate(1); setPreviewClip(c); }}>Play</button>
-                        <a href={c.url} download={`stage-take-${c.id}.${c.ext}`} className="btn btn-primary btn-sm"><Download size={13} /> Download</a>
+                        <a href={c.url} download={`${slugifyFilename(c.scriptTitle)}-${c.id}.${c.ext}`} className="btn btn-primary btn-sm"><Download size={13} /> Download</a>
                         <button type="button" className="icon-btn icon-btn-ghost" style={{ width: 28, height: 28 }} onClick={() => discardClip(c.id)} aria-label="Discard clip" title="Discard clip from memory">
                           <Trash2 size={13} />
                         </button>
@@ -1708,7 +2203,7 @@ export function App() {
                     {scripts.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
                   </select>
                   <button type="button" className="btn btn-sm" onClick={() => {
-                    const csv = ['date,script,duration_sec,target_sec,wpm,mode,note', ...sessions.map((s) => `${s.dateIso},"${s.scriptTitle.replace(/"/g, '""')}",${s.durationSec},${s.targetSeconds},${s.wpm},${s.mode},"${s.note.replace(/"/g, '""')}"`)].join('\n');
+                    const csv = ['date,script,duration_sec,target_sec,wpm,mode,note', ...filteredSessions.map((s) => `${s.dateIso},"${s.scriptTitle.replace(/"/g, '""')}",${s.durationSec},${s.targetSeconds},${s.wpm},${s.mode},"${s.note.replace(/"/g, '""')}"`)].join('\n');
                     downloadText('stage-rehearsals.csv', csv, 'text/csv');
                   }}><Download size={13} /> CSV</button>
                 </div>
@@ -1794,6 +2289,14 @@ export function App() {
                 <input type="range" min={14} max={42} value={settings.crawlTiltDeg} onChange={(e) => setSettings((s) => ({ ...s, crawlTiltDeg: Number(e.target.value) }))} />
               </div>
               <div className="setting-row">
+                <span>Overlay width ({settings.overlayWidthPct}%)</span>
+                <input type="range" min={55} max={100} value={settings.overlayWidthPct} onChange={(e) => setSettings((s) => ({ ...s, overlayWidthPct: Number(e.target.value) }))} />
+              </div>
+              <div className="setting-row">
+                <span>Camera height in Split ({settings.cameraHeightPct}%)</span>
+                <input type="range" min={35} max={85} value={settings.cameraHeightPct} onChange={(e) => setSettings((s) => ({ ...s, cameraHeightPct: Number(e.target.value) }))} />
+              </div>
+              <div className="setting-row">
                 <span>Overlay backdrop ({Math.round(settings.overlayOpacity * 100)}%)</span>
                 <input type="range" min={0.2} max={0.95} step={0.05} value={settings.overlayOpacity} onChange={(e) => setSettings((s) => ({ ...s, overlayOpacity: Number(e.target.value) }))} />
               </div>
@@ -1824,13 +2327,17 @@ export function App() {
                 <input type="checkbox" checked={settings.autoPauseOnCue} onChange={(e) => setSettings((s) => ({ ...s, autoPauseOnCue: e.target.checked }))} />
               </div>
               <div className="setting-row">
+                <span>Pause when I stop talking</span>
+                <input type="checkbox" checked={settings.pauseOnSilence} onChange={(e) => setSettings((s) => ({ ...s, pauseOnSilence: e.target.checked }))} />
+              </div>
+              <div className="setting-row">
                 <span>Keep recorded clips across refreshes</span>
                 <input type="checkbox" checked={settings.keepClipsLocal} onChange={(e) => setSettings((s) => ({ ...s, keepClipsLocal: e.target.checked }))} />
               </div>
               {videoDevices.length > 0 && (
                 <div className="setting-row">
                   <span>Camera</span>
-                  <select className="select" style={{ maxWidth: 220 }} value={selectedVideoId} onChange={(e) => { setSelectedVideoId(e.target.value); void startCamera(e.target.value, selectedAudioId); }}>
+                  <select className="select" disabled={recording} style={{ maxWidth: 220 }} value={selectedVideoId} onChange={(e) => { setSelectedVideoId(e.target.value); void startCamera(e.target.value, selectedAudioId); }}>
                     {videoDevices.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
                   </select>
                 </div>
@@ -1838,10 +2345,13 @@ export function App() {
               {audioDevices.length > 0 && (
                 <div className="setting-row">
                   <span>Microphone</span>
-                  <select className="select" style={{ maxWidth: 220 }} value={selectedAudioId} onChange={(e) => { setSelectedAudioId(e.target.value); void startCamera(selectedVideoId, e.target.value); }}>
+                  <select className="select" disabled={recording} style={{ maxWidth: 220 }} value={selectedAudioId} onChange={(e) => { setSelectedAudioId(e.target.value); void startCamera(selectedVideoId, e.target.value); }}>
                     {audioDevices.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Mic ${i + 1}`}</option>)}
                   </select>
                 </div>
+              )}
+              {recording && (videoDevices.length > 0 || audioDevices.length > 0) && (
+                <p className="muted-tiny" style={{ margin: '6px 0 0' }}>Stop recording to switch camera or microphone.</p>
               )}
             </div>
 
@@ -1914,24 +2424,43 @@ export function App() {
 
       {previewClip && (
         <div className="modal-backdrop" onClick={() => setPreviewClip(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="preview-clip-title" onClick={(e) => e.stopPropagation()}>
             <div className="row-between" style={{ marginBottom: 12 }}>
               <div>
-                <h2 className="card-title" style={{ margin: 0 }}>{previewClip.scriptTitle}</h2>
+                <h2 id="preview-clip-title" className="card-title" style={{ margin: 0 }}>{previewClip.scriptTitle}</h2>
                 <div className="muted-tiny tnum">{formatClock(previewClip.durationSec)} · {formatBytes(previewClip.sizeBytes)} · .{previewClip.ext}{previewClip.hasAudio ? '' : ' · video only (no mic)'}</div>
               </div>
               <button type="button" className="icon-btn" onClick={() => setPreviewClip(null)} aria-label="Close preview"><X size={15} /></button>
             </div>
             <video ref={previewVideoRef} src={previewClip.url} controls playsInline style={{ width: '100%', borderRadius: 12, background: '#000' }} />
+            {previewClip.flags && previewClip.flags.length > 0 && (
+              <div className="flag-chips" aria-label="Flagged moments">
+                {previewClip.flags.map((flag, i) => (
+                  <button
+                    key={`${flag.sec}-${i}`}
+                    type="button"
+                    className="flag-chip tnum"
+                    onClick={() => {
+                      if (previewVideoRef.current) {
+                        previewVideoRef.current.currentTime = Math.min(previewClip.durationSec, flag.sec);
+                        void previewVideoRef.current.play().catch(() => undefined);
+                      }
+                    }}
+                  >
+                    <Flag size={11} /> {formatClock(flag.sec)} · {flag.slideTitle}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="row-between" style={{ marginTop: 12 }}>
               <div className="segmented" role="group" aria-label="Playback speed">
                 {[1, 1.25, 1.5, 2].map((rate) => (
-                  <button key={rate} type="button" className={previewRate === rate ? 'active' : ''} onClick={() => setPreviewRate(rate)}>{rate}×</button>
+                  <button key={rate} type="button" aria-pressed={previewRate === rate} className={previewRate === rate ? 'active' : ''} onClick={() => setPreviewRate(rate)}>{rate}×</button>
                 ))}
               </div>
               <div className="row-gap">
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => discardClip(previewClip.id)}>Discard</button>
-                <a href={previewClip.url} download={`stage-take-${previewClip.id}.${previewClip.ext}`} className="btn btn-primary btn-sm"><Download size={14} /> Download .{previewClip.ext}</a>
+                <a href={previewClip.url} download={`${slugifyFilename(previewClip.scriptTitle)}-${previewClip.id}.${previewClip.ext}`} className="btn btn-primary btn-sm"><Download size={14} /> Download .{previewClip.ext}</a>
               </div>
             </div>
           </div>
@@ -1940,9 +2469,9 @@ export function App() {
 
       {showShortcuts && (
         <div className="modal-backdrop" onClick={() => setShowShortcuts(false)}>
-          <div className="modal" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
             <div className="row-between" style={{ marginBottom: 14 }}>
-              <h2 className="card-title" style={{ margin: 0 }}>Keyboard shortcuts</h2>
+              <h2 id="shortcuts-title" className="card-title" style={{ margin: 0 }}>Keyboard shortcuts</h2>
               <button type="button" className="icon-btn" onClick={() => setShowShortcuts(false)} aria-label="Close shortcuts"><X size={15} /></button>
             </div>
             <div className="shortcut-grid">
@@ -1951,6 +2480,7 @@ export function App() {
               <kbd>[ / ]</kbd><span>Smaller / larger text (2 px)</span>
               <kbd>← / →</kbd><span>Previous / next slide</span>
               <kbd>R</kbd><span>Restart script and timer</span>
+              <kbd>B</kbd><span>Flag current moment</span>
               <kbd>M</kbd><span>Mirror camera preview</span>
               <kbd>F</kbd><span>Toggle fullscreen</span>
               <kbd>?</kbd><span>Show or hide shortcuts</span>
@@ -1962,9 +2492,9 @@ export function App() {
 
       {restoreBackup && (
         <div className="modal-backdrop" onClick={() => setRestoreBackup(null)}>
-          <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="restore-backup-title" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="row-between" style={{ marginBottom: 10 }}>
-              <h2 className="card-title" style={{ margin: 0 }}>Restore Stage backup</h2>
+              <h2 id="restore-backup-title" className="card-title" style={{ margin: 0 }}>Restore Stage backup</h2>
               <button type="button" className="icon-btn" onClick={() => setRestoreBackup(null)} aria-label="Close"><X size={15} /></button>
             </div>
             <p className="muted-tiny" style={{ marginTop: 0 }}>
@@ -1972,8 +2502,8 @@ export function App() {
               {restoreBackup.skipped > 0 ? ` (${restoreBackup.skipped} unreadable item${restoreBackup.skipped === 1 ? '' : 's'} skipped)` : ''}.
             </p>
             <div className="segmented" style={{ marginBottom: 14 }}>
-              <button type="button" className={restoreMode === 'add' ? 'active' : ''} onClick={() => setRestoreMode('add')}>Add missing &amp; newer</button>
-              <button type="button" className={restoreMode === 'replace' ? 'active' : ''} onClick={() => setRestoreMode('replace')}>Replace everything</button>
+              <button type="button" aria-pressed={restoreMode === 'add'} className={restoreMode === 'add' ? 'active' : ''} onClick={() => setRestoreMode('add')}>Add missing &amp; newer</button>
+              <button type="button" aria-pressed={restoreMode === 'replace'} className={restoreMode === 'replace' ? 'active' : ''} onClick={() => setRestoreMode('replace')}>Replace everything</button>
             </div>
             <div className="row-between">
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRestoreBackup(null)}>Cancel</button>
@@ -1981,10 +2511,12 @@ export function App() {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
-                  const next = mergeStageBackup(storeRef.current, restoreBackup.store, restoreMode);
+                  const { next, changed } = mergeStageBackup(storeRef.current, restoreBackup.store, restoreMode, clientIdRef.current);
                   persistStore(next);
+                  for (const item of changed) pushSync(item.store, item.env);
                   const first = Object.values(next.scripts).find((env) => !env.deleted && env.data);
                   if (first) setActiveId(first.id);
+                  restart();
                   setRestoreBackup(null);
                   showToast(restoreMode === 'replace' ? 'Replaced scripts and logs from backup.' : 'Restored backup entries.');
                 }}

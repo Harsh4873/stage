@@ -1,4 +1,4 @@
-const CACHE = 'stage-shell-v1';
+const CACHE = 'stage-shell-v2';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -22,7 +22,13 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res.ok && (url.pathname.startsWith('/stage/') || url.pathname === '/stage')) {
           const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+          caches.open(CACHE).then(async (cache) => {
+            await cache.put(req, copy);
+            const keys = await cache.keys();
+            if (keys.length > 60) {
+              await Promise.all(keys.slice(0, keys.length - 60).map((k) => cache.delete(k)));
+            }
+          }).catch(() => {});
         }
         return res;
       })

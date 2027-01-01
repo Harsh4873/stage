@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cut">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stage · Documentation</title>
 <meta name="description" content="Camera teleprompter with 60/40 Split Call layout, fixed Star Wars bottom crawl, rolling captions, slide deck manager, 3MT timer, and local video recording.">
 <meta name="color-scheme" content="light dark">
@@ -114,7 +114,7 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
   <span class="eyebrow">Documentation</span>
   <h1>Stage</h1>
   <p class="lede">A camera-enabled teleprompter and rehearsal studio with a Skype-style 60/40 Split Call view, Star Wars crawl, rolling captions, slide timing, and local recording.</p>
-  <div class="meta"><span class="chip">harsh.bet/stage</span><span class="chip">Updated December 25, 2026</span></div>
+  <div class="meta"><span class="chip">harsh.bet/stage</span><span class="chip">Updated January 1, 2027</span></div>
 </div>
 <div class="wrap">
   <nav class="toc" aria-label="On this page"><details open><summary>Contents</summary><b>On this page</b></details></nav>
@@ -131,9 +131,9 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
       </div>
       <div class="grid">
         <div class="card"><div class="stat">60 / 40</div><small>default script-to-camera Split Call ratio</small></div>
-        <div class="card"><div class="stat">5</div><small>dedicated tabs: Studio, Editor, Slides, Takes, Settings</small></div>
+        <div class="card"><div class="stat">5</div><small>dedicated tabs: Studio, Script, Slides, Takes, Settings</small></div>
         <div class="card"><div class="stat">3:00</div><small>built-in 3MT mode with amber/red warnings &amp; chime</small></div>
-        <div class="card"><div class="stat">0 MB</div><small>video uploaded — takes stay strictly in RAM until saved</small></div>
+        <div class="card"><div class="stat">0 MB</div><small>video uploaded — clips stay local in browser storage</small></div>
       </div>
     </section>
 
@@ -142,11 +142,11 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
       <div class="tbl"><table>
         <thead><tr><th>Tab</th><th>Route</th><th>What it does</th></tr></thead>
         <tbody>
-          <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Minimal full-width stage with script switcher, live pacing readout, clickable progress bar, switchable camera side (<code>Left</code> / <code>Right</code>), draggable pane &amp; camera-height resizers (double-click to reset), one-click recording with live <code>REC</code> timer, and shortcut sheet (<code>?</code>).</td></tr>
-          <tr><td><span class="tag a">Script</span></td><td><code>#editor</code></td><td>Distraction-free editor with quick cues (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), <code>.txt</code>/<code>.md</code>/<code>.pptx</code> import, duplicate script, Undo on delete, collapsible Find &amp; Replace, read-time estimates, and <code>.md</code> / plain <code>.txt</code> / timed <code>.srt</code> caption export.</td></tr>
-          <tr><td><span class="tag a">Slides</span></td><td><code>#slides</code></td><td>Visual slide card manager: batch-upload slide images, import PowerPoint (<code>.pptx</code>) text &amp; speaker notes, reorder slides, add/delete cards, and assign per-slide target durations with budget totals.</td></tr>
-          <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Practice totals, filterable log with inline notes, CSV export, and locally saved recorded clips (kept in browser IndexedDB when enabled, <code>1×–2×</code> playback, discard or download — never uploaded).</td></tr>
-          <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Font style (<code>Sans</code>/<code>Serif</code>), line spacing, camera side/split, tilt, countdown, auto-pause on <code>[PAUSE]</code>, local clip retention toggle, camera/mic selector, JSON backup export &amp; restore, codec check, and lazy-loaded owner-vault sync.</td></tr>
+          <tr><td><span class="tag a">Studio</span></td><td><code>#studio</code></td><td>Minimal full-width stage with script switcher, live pacing &amp; per-slide budget readout, clickable progress bar, switchable camera side (<code>Left</code> / <code>Right</code>), draggable pane &amp; camera-height resizers (double-click to reset), auto-fading fullscreen controls, moment flags (<code>B</code>), one-click recording with live <code>REC</code> timer, and shortcut sheet (<code>?</code>).</td></tr>
+          <tr><td><span class="tag a">Script</span></td><td><code>#editor</code></td><td>Distraction-free editor with quick cues (<code>[PAUSE]</code>, <code>[SMILE]</code>, <code>[ADVANCE]</code>, <code>[SLOW]</code>, <code>[BREATHE]</code>), <code>.txt</code>/<code>.md</code>/<code>.pptx</code> import, duplicate script, Undo on delete, collapsible Find &amp; Replace with match count, read-time estimates, and <code>.md</code> / plain <code>.txt</code> / timed <code>.srt</code> caption export.</td></tr>
+          <tr><td><span class="tag a">Slides</span></td><td><code>#slides</code></td><td>Visual slide card manager: persistent IndexedDB slide images with batch upload and remove, PowerPoint (<code>.pptx</code>) import respecting slide &amp; notes order, drag or arrow reorder, add/delete cards, and optional per-slide time budgets with totals.</td></tr>
+          <tr><td><span class="tag a">Takes</span></td><td><code>#takes</code></td><td>Practice totals (respecting the script filter), filterable log with inline notes, CSV export, and locally saved recorded clips (kept in browser IndexedDB when enabled, <code>1×–2×</code> playback, clickable flagged timestamps, discard or download — never uploaded).</td></tr>
+          <tr><td><span class="tag a">Settings</span></td><td><code>#settings</code></td><td>Font style (<code>Sans</code>/<code>Serif</code>), line spacing, overlay width &amp; backdrop, camera side/split/height, tilt, countdown, auto-pause on <code>[PAUSE]</code>, pause-on-silence (local mic VAD), local clip retention toggle, camera/mic selector (after turning the camera on once), JSON backup export &amp; restore, codec check, and lazy-loaded owner-vault sync.</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -162,6 +162,7 @@ footer .in{max-width:1180px;margin:0 auto;padding:24px 20px calc(32px + env(safe
           <tr><td><code>←</code> / <code>→</code></td><td>Jump to previous / next slide</td></tr>
           <tr><td><code>?</code></td><td>Open or close the keyboard shortcut sheet</td></tr>
           <tr><td><code>R</code></td><td>Restart script and timer</td></tr>
+          <tr><td><code>B</code></td><td>Flag the current moment for jump-to review in Takes</td></tr>
           <tr><td><code>M</code></td><td>Mirror / unmirror camera preview</td></tr>
           <tr><td><code>F</code> / <code>Esc</code></td><td>Enter / exit fullscreen studio</td></tr>
           <tr><td>Mouse wheel</td><td>Scrub smoothly forward or backward in Split, Crawl, or Overlay modes</td></tr>

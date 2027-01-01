@@ -34,9 +34,32 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
   let active = true;
   let unsubs: Unsubscribe[] = [];
   let vaultId: string | undefined;
+  let inFlight = 0;
+  let lastError: string | null = null;
+
+  const publish = () => {
+    if (!active) return;
+    if (!vaultId) return;
+    if (!navigator.onLine) {
+      opts.reportStatus({ status: 'offline', signedIn: true, message: 'Offline — changes stay saved locally until back online.' });
+    } else if (lastError) {
+      opts.reportStatus({ status: 'action-needed', signedIn: true, message: lastError });
+    } else if (inFlight > 0) {
+      opts.reportStatus({ status: 'syncing', signedIn: true });
+    } else {
+      opts.reportStatus({ status: 'synced', signedIn: true });
+    }
+  };
+
+  const onOnline = () => publish();
+  const onOffline = () => publish();
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
 
   const pushRecord = async (store: string, record: VaultRecordEnvelope<Record<string, unknown>>) => {
     if (!vaultId) return;
+    inFlight += 1;
+    publish();
     try {
       const clean = omitUndefinedDeep(
         record.deleted
@@ -57,13 +80,12 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
             },
       );
       await setDoc(doc(stageFirestore, 'stage_users', vaultId, store, record.id), clean);
-      opts.reportStatus({ status: 'synced', signedIn: true });
+      lastError = null;
     } catch (err) {
-      opts.reportStatus({
-        status: navigator.onLine ? 'action-needed' : 'offline',
-        signedIn: true,
-        message: err instanceof Error ? err.message : 'Sync write failed.',
-      });
+      lastError = err instanceof Error ? err.message : 'Sync write failed.';
+    } finally {
+      inFlight = Math.max(0, inFlight - 1);
+      publish();
     }
   };
 
@@ -71,19 +93,20 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
     unsubs.forEach((u) => u());
     unsubs = [];
     vaultId = undefined;
+    lastError = null;
     if (!active) return;
     if (!nextUser) {
       markSession(false);
       opts.reportStatus({ status: 'signed-out', signedIn: false });
       return;
     }
-    markSession(true);
     opts.reportStatus({ status: 'syncing', signedIn: true });
     try {
       await authPersistenceReady;
       const membership = await resolveOwnerVault(stageFirestore, nextUser);
       if (!active) return;
       vaultId = membership.vaultId;
+      markSession(true);
       const seeded = new Set<string>();
 
       for (const storeName of STORES) {
@@ -102,6 +125,7 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
               if (
                 raw.schemaVersion !== 1
                 || typeof raw.id !== 'string'
+                || raw.id !== docSnap.id
                 || typeof raw.updatedAtMs !== 'number'
                 || typeof raw.clientId !== 'string'
                 || typeof raw.deleted !== 'boolean'
@@ -138,24 +162,22 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
 
             if (toApply.length > 0) opts.applyRemoteRecords(storeName, toApply);
             for (const item of toPush) void pushRecord(storeName, item);
-            opts.reportStatus({ status: navigator.onLine ? 'synced' : 'offline', signedIn: true });
+            publish();
           },
           (err) => {
             if (!active) return;
-            opts.reportStatus({
-              status: navigator.onLine ? 'action-needed' : 'offline',
-              signedIn: true,
-              message: err.message || 'Could not read owner vault.',
-            });
+            lastError = err.message || 'Could not read owner vault.';
+            publish();
           },
         );
         unsubs.push(unsub);
       }
     } catch (err) {
       if (!active) return;
+      markSession(false);
       opts.reportStatus({
         status: 'action-needed',
-        signedIn: true,
+        signedIn: false,
         message: err instanceof OwnerVaultAccessError ? err.message : err instanceof Error ? err.message : 'Sign-in failed.',
       });
     }
@@ -179,11 +201,14 @@ export function connectStageCloud(opts: ConnectOptions): StageCloud {
     signOut: async () => {
       await firebaseSignOut(firebaseAuth);
       vaultId = undefined;
+      lastError = null;
       markSession(false);
       opts.reportStatus({ status: 'signed-out', signedIn: false });
     },
     dispose: () => {
       active = false;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       unsubs.forEach((u) => u());
       unsubAuth();
     },
